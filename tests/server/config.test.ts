@@ -27,6 +27,10 @@ describe('loadConfig', () => {
     try {
       await fs.writeFile(file, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'x' } }));
       expect(await checkProxySettings(file)).toEqual({ found: true, baseUrl: 'http://127.0.0.1:3425' });
+      await fs.writeFile(file, JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: 'x' } }));
+      const tokenOnly = await checkProxySettings(file);
+      expect(tokenOnly).toEqual({ found: true });
+      expect(tokenOnly.baseUrl).toBeUndefined();
       expect((await checkProxySettings(path.join(dir, 'missing.json'))).found).toBe(false);
       await fs.writeFile(file, '{bad');
       expect((await checkProxySettings(file)).found).toBe(false);

@@ -1,0 +1,1068 @@
+# Review package: ffefe4d..HEAD
+
+## Commits
+commit ca422b6fc458271c1841767b44c58b3a95d829d7a267df7c085d2f67191c77ac
+Author: kouqiang <505347863@qq.com>
+Date:   Mon Dec 14 22:44:06 2026 +0800
+
+    feat: 会话目录与历史分页服务
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+## Files changed
+ server/history-service.ts            |  79 ++++++
+ server/session-catalog.ts            | 320 ++++++++++++++++++++++++
+ tests/server/history-service.test.ts | 162 ++++++++++++
+ tests/server/session-catalog.test.ts | 464 +++++++++++++++++++++++++++++++++++
+ 4 files changed, 1025 insertions(+)
+
+## Diff
+diff --git a/server/history-service.ts b/server/history-service.ts
+new file mode 100644
+index 0000000..ccb643a
+--- /dev/null
++++ b/server/history-service.ts
+@@ -0,0 +1,79 @@
++import type { SessionMessage } from '@anthropic-ai/claude-agent-sdk';
++import { HISTORY_PAGE_SIZE, type ChatItem, type HistoryPage } from '../shared/types';
++import type { SdkAdapter } from './sdk/adapter';
++import { normalizeHistoryMessages } from './sdk/mapping';
++
++export interface HistoryServiceDeps {
++  sdk: Pick<SdkAdapter, 'getSessionMessages'>;
++  pageSize?: number;
++}
++
++const MIN_PAGE_SIZE = 1;
++const MAX_PAGE_SIZE = 500;
++
++function emptyPage(): HistoryPage {
++  return { items: [], offset: 0, total: 0, hasMore: false };
++}
++
++function clampLimit(requested: number | undefined, fallback: number): number {
++  const raw = requested === undefined || Number.isNaN(requested) ? fallback : requested;
++  if (Number.isNaN(raw)) {
++    return HISTORY_PAGE_SIZE;
++  }
++  if (!Number.isFinite(raw)) {
++    return raw > 0 ? MAX_PAGE_SIZE : MIN_PAGE_SIZE;
++  }
++  return Math.min(MAX_PAGE_SIZE, Math.max(MIN_PAGE_SIZE, Math.trunc(raw)));
++}
++
++function resolveOffset(requested: number | undefined, total: number, limit: number): number {
++  if (requested === undefined || Number.isNaN(requested)) {
++    return Math.max(0, total - limit);
++  }
++  if (!Number.isFinite(requested)) {
++    return requested > 0 ? total : 0;
++  }
++  return Math.min(total, Math.max(0, Math.trunc(requested)));
++}
++
++export class HistoryService {
++  private readonly deps: HistoryServiceDeps;
++  private readonly defaultLimit: number;
++
++  constructor(deps: HistoryServiceDeps) {
++    this.deps = deps;
++    this.defaultLimit = clampLimit(deps.pageSize, HISTORY_PAGE_SIZE);
++  }
++
++  async getPage(
++    sessionId: string,
++    opts?: { limit?: number; offset?: number },
++  ): Promise<HistoryPage> {
++    let raw: SessionMessage[];
++    try {
++      // Read the whole transcript first; the SDK's offset/limit would page raw
++      // transcript entries rather than normalized chat items.
++      raw = await this.deps.sdk.getSessionMessages(sessionId);
++    } catch {
++      return emptyPage();
++    }
++
++    let items: ChatItem[];
++    try {
++      items = normalizeHistoryMessages(raw);
++    } catch {
++      return emptyPage();
++    }
++
++    const total = items.length;
++    const limit = clampLimit(opts?.limit, this.defaultLimit);
++    const offset = resolveOffset(opts?.offset, total, limit);
++
++    return {
++      items: items.slice(offset, offset + limit),
++      offset,
++      total,
++      hasMore: offset > 0,
++    };
++  }
++}
+diff --git a/server/session-catalog.ts b/server/session-catalog.ts
+new file mode 100644
+index 0000000..c5d0877
+--- /dev/null
++++ b/server/session-catalog.ts
+@@ -0,0 +1,320 @@
++import path from 'node:path';
++import type { SDKSessionInfo } from '@anthropic-ai/claude-agent-sdk';
++import type {
++  ManagedStatus,
++  PermissionMode,
++  ProjectGroup,
++  SessionSource,
++  SessionStatus,
++  SessionSummary,
++} from '../shared/types';
++import type { SdkAdapter } from './sdk/adapter';
++import type { StateStore } from './state-store';
++
++export interface RuntimeSessionLite {
++  sessionId: string;
++  cwd: string;
++  status: ManagedStatus;
++  model?: string;
++  permissionMode: PermissionMode;
++  queuedCount: number;
++  lastActivityAt: number;
++  titleHint?: string;
++}
++
++export interface SessionCatalogDeps {
++  sdk: Pick<SdkAdapter, 'listSessions' | 'getSessionInfo'>;
++  state: Pick<StateStore, 'listWebSessionIds' | 'isWebSession' | 'getPreferences'>;
++  runtimeSessions: () => RuntimeSessionLite[];
++  now?: () => number;
++}
++
++export interface SessionCatalogQuery {
++  scope: 'default' | 'all';
++  includeArchived: boolean;
++}
++
++interface CachedSession {
++  info: SDKSessionInfo;
++  interactive: boolean;
++  listedInProgrammatic: boolean;
++}
++
++const DEFAULT_TITLE = '(无标题)';
++const UNKNOWN_PROJECT_KEY = 'unknown';
++const UNKNOWN_PROJECT_NAME = '未知目录';
++
++function nonEmpty(value: string | undefined): string | undefined {
++  return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
++}
++
++function projectNameFromCwd(cwd: string): string {
++  const base = path.win32.basename(cwd);
++  return base.length > 0 ? base : cwd;
++}
++
++function compareSummaries(a: SessionSummary, b: SessionSummary): number {
++  if (b.lastModified !== a.lastModified) {
++    return b.lastModified - a.lastModified;
++  }
++  if (a.sessionId === b.sessionId) {
++    return 0;
++  }
++  return a.sessionId < b.sessionId ? -1 : 1;
++}
++
++function runtimeMapOf(runtimeSessions: RuntimeSessionLite[]): Map<string, RuntimeSessionLite> {
++  const map = new Map<string, RuntimeSessionLite>();
++  for (const runtime of runtimeSessions) {
++    map.set(runtime.sessionId, runtime);
++  }
++  return map;
++}
++
++export class SessionCatalog {
++  private readonly deps: SessionCatalogDeps;
++  private entries = new Map<string, CachedSession>();
++
++  constructor(deps: SessionCatalogDeps) {
++    this.deps = deps;
++  }
++
++  async refresh(): Promise<void> {
++    const [interactiveList, programmaticList] = await Promise.all([
++      this.deps.sdk.listSessions({ includeProgrammatic: false }),
++      this.deps.sdk.listSessions({ includeProgrammatic: true }),
++    ]);
++
++    const interactiveIds = new Set(interactiveList.map((info) => info.sessionId));
++    const listedIds = new Set<string>();
++    const next = new Map<string, CachedSession>();
++
++    for (const info of interactiveList) {
++      listedIds.add(info.sessionId);
++      next.set(info.sessionId, {
++        info,
++        interactive: true,
++        listedInProgrammatic: false,
++      });
++    }
++
++    for (const info of programmaticList) {
++      listedIds.add(info.sessionId);
++      next.set(info.sessionId, {
++        info,
++        interactive: interactiveIds.has(info.sessionId),
++        listedInProgrammatic: true,
++      });
++    }
++
++    const missingWebIds = this.deps.state
++      .listWebSessionIds()
++      .filter((sessionId) => !listedIds.has(sessionId));
++    const fetchedInfos = await Promise.all(
++      missingWebIds.map(async (sessionId): Promise<SDKSessionInfo | undefined> => {
++        try {
++          return await this.deps.sdk.getSessionInfo(sessionId);
++        } catch {
++          return undefined;
++        }
++      }),
++    );
++
++    for (const info of fetchedInfos) {
++      if (info === undefined || next.has(info.sessionId)) {
++        continue;
++      }
++      next.set(info.sessionId, {
++        info,
++        interactive: false,
++        listedInProgrammatic: false,
++      });
++    }
++
++    this.entries = next;
++  }
++
++  getSessions(opts: SessionCatalogQuery): SessionSummary[] {
++    const summaries = this.collectSummaries(runtimeMapOf(this.deps.runtimeSessions()));
++    const filtered = summaries.filter((summary) => {
++      if (summary.archived === true && !opts.includeArchived) {
++        return false;
++      }
++      if (opts.scope === 'default' && summary.source === 'internal') {
++        return false;
++      }
++      return true;
++    });
++    filtered.sort(compareSummaries);
++    return filtered;
++  }
++
++  getProjects(opts: SessionCatalogQuery): ProjectGroup[] {
++    const sessions = this.getSessions(opts);
++    const groups = new Map<string, ProjectGroup>();
++
++    for (const session of sessions) {
++      const cwd = nonEmpty(session.cwd);
++      const key = cwd ?? UNKNOWN_PROJECT_KEY;
++      let group = groups.get(key);
++      if (group === undefined) {
++        group =
++          cwd !== undefined
++            ? { key, name: projectNameFromCwd(cwd), cwd, sessions: [] }
++            : { key, name: UNKNOWN_PROJECT_NAME, sessions: [] };
++        groups.set(key, group);
++      }
++      group.sessions.push(session);
++    }
++
++    return [...groups.values()];
++  }
++
++  findSession(sessionId: string): SessionSummary | undefined {
++    const runtimeMap = runtimeMapOf(this.deps.runtimeSessions());
++    const runtime = runtimeMap.get(sessionId);
++    const entry = this.entries.get(sessionId);
++    if (entry !== undefined) {
++      return this.summarizeEntry(entry, runtime);
++    }
++    if (runtime !== undefined) {
++      return this.summarizeRuntimeOnly(runtime);
++    }
++    return undefined;
++  }
++
++  allowedRoots(): string[] {
++    const roots: string[] = [];
++    const seen = new Set<string>();
++    const addRoot = (cwd: string | undefined): void => {
++      const value = nonEmpty(cwd);
++      if (value === undefined) {
++        return;
++      }
++      const key = value.toLowerCase();
++      if (seen.has(key)) {
++        return;
++      }
++      seen.add(key);
++      roots.push(value);
++    };
++
++    for (const entry of this.entries.values()) {
++      addRoot(entry.info.cwd);
++    }
++    for (const runtime of this.deps.runtimeSessions()) {
++      addRoot(runtime.cwd);
++    }
++    return roots;
++  }
++
++  private collectSummaries(
++    runtimeMap: Map<string, RuntimeSessionLite>,
++  ): SessionSummary[] {
++    const summaries: SessionSummary[] = [];
++    for (const entry of this.entries.values()) {
++      summaries.push(this.summarizeEntry(entry, runtimeMap.get(entry.info.sessionId)));
++    }
++    for (const runtime of runtimeMap.values()) {
++      if (!this.entries.has(runtime.sessionId)) {
++        summaries.push(this.summarizeRuntimeOnly(runtime));
++      }
++    }
++    return summaries;
++  }
++
++  private sourceOf(entry: CachedSession, isWeb: boolean): SessionSource {
++    if (isWeb) {
++      return 'web';
++    }
++    if (entry.listedInProgrammatic && !entry.interactive) {
++      return 'internal';
++    }
++    return 'external';
++  }
++
++  private summarizeEntry(
++    entry: CachedSession,
++    runtime: RuntimeSessionLite | undefined,
++  ): SessionSummary {
++    const info = entry.info;
++    const sessionId = info.sessionId;
++    const isWeb = this.deps.state.isWebSession(sessionId);
++    const prefs = this.deps.state.getPreferences(sessionId);
++    const status: SessionStatus = runtime !== undefined ? runtime.status : isWeb ? 'idle' : 'external';
++    const title =
++      nonEmpty(info.customTitle) ??
++      nonEmpty(info.summary) ??
++      nonEmpty(info.firstPrompt) ??
++      nonEmpty(runtime?.titleHint) ??
++      DEFAULT_TITLE;
++
++    const summary: SessionSummary = {
++      sessionId,
++      title,
++      lastModified: info.lastModified,
++      source: this.sourceOf(entry, isWeb),
++      status,
++      runtimeActive: runtime !== undefined,
++      queuedCount: runtime !== undefined ? runtime.queuedCount : 0,
++    };
++
++    const summaryText = nonEmpty(info.summary);
++    if (summaryText !== undefined) {
++      summary.summary = summaryText;
++    }
++    const firstPrompt = nonEmpty(info.firstPrompt);
++    if (firstPrompt !== undefined) {
++      summary.firstPrompt = firstPrompt;
++    }
++    const cwd = nonEmpty(info.cwd);
++    if (cwd !== undefined) {
++      summary.cwd = cwd;
++    }
++    const gitBranch = nonEmpty(info.gitBranch);
++    if (gitBranch !== undefined) {
++      summary.gitBranch = gitBranch;
++    }
++    if (info.createdAt !== undefined) {
++      summary.createdAt = info.createdAt;
++    }
++    if (info.archived !== undefined) {
++      summary.archived = info.archived;
++    }
++
++    const model = runtime !== undefined ? nonEmpty(runtime.model) ?? prefs?.model : prefs?.model;
++    if (nonEmpty(model) !== undefined) {
++      summary.model = model;
++    }
++    const permissionMode = runtime !== undefined ? runtime.permissionMode : prefs?.permissionMode;
++    if (permissionMode !== undefined) {
++      summary.permissionMode = permissionMode;
++    }
++
++    return summary;
++  }
++
++  private summarizeRuntimeOnly(runtime: RuntimeSessionLite): SessionSummary {
++    const isWeb = this.deps.state.isWebSession(runtime.sessionId);
++    const summary: SessionSummary = {
++      sessionId: runtime.sessionId,
++      title: nonEmpty(runtime.titleHint) ?? DEFAULT_TITLE,
++      lastModified: runtime.lastActivityAt,
++      source: isWeb ? 'web' : 'external',
++      status: runtime.status,
++      permissionMode: runtime.permissionMode,
++      runtimeActive: true,
++      queuedCount: runtime.queuedCount,
++    };
++
++    const cwd = nonEmpty(runtime.cwd);
++    if (cwd !== undefined) {
++      summary.cwd = cwd;
++    }
++    const model = nonEmpty(runtime.model);
++    if (model !== undefined) {
++      summary.model = model;
++    }
++    return summary;
++  }
++}
+diff --git a/tests/server/history-service.test.ts b/tests/server/history-service.test.ts
+new file mode 100644
+index 0000000..6890f58
+--- /dev/null
++++ b/tests/server/history-service.test.ts
+@@ -0,0 +1,162 @@
++import { describe, expect, it } from 'vitest';
++import type { SessionMessage } from '@anthropic-ai/claude-agent-sdk';
++import { HistoryService } from '../../server/history-service';
++import { FakeSdkAdapter } from '../helpers/fake-sdk';
++
++class RecordingHistorySdk extends FakeSdkAdapter {
++  readonly messageCalls: unknown[][] = [];
++
++  override async getSessionMessages(
++    ...args: Parameters<FakeSdkAdapter['getSessionMessages']>
++  ): Promise<SessionMessage[]> {
++    this.messageCalls.push(args);
++    return super.getSessionMessages(...args);
++  }
++}
++
++function makeMessages(count: number): SessionMessage[] {
++  return Array.from({ length: count }, (_, index) => ({
++    type: 'user',
++    uuid: `u-${index}`,
++    session_id: 's1',
++    parent_tool_use_id: null,
++    parent_agent_id: null,
++    message: { role: 'user', content: `message ${index}` },
++  })) as unknown as SessionMessage[];
++}
++
++function createService(): { sdk: RecordingHistorySdk; service: HistoryService } {
++  const sdk = new RecordingHistorySdk();
++  sdk.messages['s1'] = makeMessages(450);
++  return { sdk, service: new HistoryService({ sdk }) };
++}
++
++describe('HistoryService', () => {
++  it('returns the latest 200 normalized items by default and passes only the session id to the SDK', async () => {
++    const { sdk, service } = createService();
++
++    const page = await service.getPage('s1');
++
++    expect(page.total).toBe(450);
++    expect(page.offset).toBe(250);
++    expect(page.hasMore).toBe(true);
++    expect(page.items).toHaveLength(200);
++    expect(page.items[0]).toEqual({ kind: 'user', id: 'u-250', text: 'message 250' });
++    expect(page.items[199]).toEqual({ kind: 'user', id: 'u-449', text: 'message 449' });
++
++    expect(sdk.messageCalls).toHaveLength(1);
++    expect(sdk.messageCalls[0]).toEqual(['s1']);
++  });
++
++  it('returns the requested window for an explicit offset and limit', async () => {
++    const { service } = createService();
++
++    const page = await service.getPage('s1', { offset: 50, limit: 200 });
++
++    expect(page.total).toBe(450);
++    expect(page.offset).toBe(50);
++    expect(page.hasMore).toBe(true);
++    expect(page.items).toHaveLength(200);
++    expect(page.items[0]).toEqual({ kind: 'user', id: 'u-50', text: 'message 50' });
++    expect(page.items[199]).toEqual({ kind: 'user', id: 'u-249', text: 'message 249' });
++  });
++
++  it('reports no earlier pages when offset is zero', async () => {
++    const { service } = createService();
++
++    const page = await service.getPage('s1', { offset: 0, limit: 200 });
++
++    expect(page.total).toBe(450);
++    expect(page.offset).toBe(0);
++    expect(page.hasMore).toBe(false);
++    expect(page.items).toHaveLength(200);
++    expect(page.items[0]).toEqual({ kind: 'user', id: 'u-0', text: 'message 0' });
++    expect(page.items[199]).toEqual({ kind: 'user', id: 'u-199', text: 'message 199' });
++  });
++
++  it('clamps limits into the 1..500 range', async () => {
++    const { service } = createService();
++
++    const zero = await service.getPage('s1', { limit: 0 });
++    expect(zero.total).toBe(450);
++    expect(zero.offset).toBe(449);
++    expect(zero.hasMore).toBe(true);
++    expect(zero.items).toEqual([{ kind: 'user', id: 'u-449', text: 'message 449' }]);
++
++    const negative = await service.getPage('s1', { limit: -10 });
++    expect(negative.offset).toBe(449);
++    expect(negative.items).toHaveLength(1);
++
++    const huge = await service.getPage('s1', { limit: 9999 });
++    expect(huge.offset).toBe(0);
++    expect(huge.hasMore).toBe(false);
++    expect(huge.items).toHaveLength(450);
++    expect(huge.items[0]).toEqual({ kind: 'user', id: 'u-0', text: 'message 0' });
++    expect(huge.items[449]).toEqual({ kind: 'user', id: 'u-449', text: 'message 449' });
++
++    const hugeWithOffset = await service.getPage('s1', { offset: 50, limit: 9999 });
++    expect(hugeWithOffset.offset).toBe(50);
++    expect(hugeWithOffset.hasMore).toBe(true);
++    expect(hugeWithOffset.items).toHaveLength(400);
++    expect(hugeWithOffset.items[0]).toEqual({ kind: 'user', id: 'u-50', text: 'message 50' });
++    expect(hugeWithOffset.items[399]).toEqual({ kind: 'user', id: 'u-449', text: 'message 449' });
++  });
++
++  it('clamps explicit offsets into 0..total', async () => {
++    const { service } = createService();
++
++    const negative = await service.getPage('s1', { offset: -10, limit: 200 });
++    expect(negative.offset).toBe(0);
++    expect(negative.hasMore).toBe(false);
++    expect(negative.items).toHaveLength(200);
++    expect(negative.items[0]).toEqual({ kind: 'user', id: 'u-0', text: 'message 0' });
++
++    const beyond = await service.getPage('s1', { offset: 9999, limit: 200 });
++    expect(beyond.total).toBe(450);
++    expect(beyond.offset).toBe(450);
++    expect(beyond.hasMore).toBe(true);
++    expect(beyond.items).toEqual([]);
++  });
++
++  it('returns an empty page for empty or unknown sessions and never throws on SDK errors', async () => {
++    const { sdk, service } = createService();
++    sdk.messages['s1'] = [];
++
++    const empty = await service.getPage('s1');
++    expect(empty).toEqual({ items: [], offset: 0, total: 0, hasMore: false });
++
++    const unknown = await service.getPage('missing');
++    expect(unknown).toEqual({ items: [], offset: 0, total: 0, hasMore: false });
++    expect(sdk.messageCalls).toContainEqual(['missing']);
++
++    const failing = new HistoryService({
++      sdk: {
++        getSessionMessages: async () => {
++          throw new Error('session not found');
++        },
++      },
++    });
++    const failed = await failing.getPage('missing');
++    expect(failed).toEqual({ items: [], offset: 0, total: 0, hasMore: false });
++  });
++
++  it('respects a custom pageSize default and clamps it too', async () => {
++    const sdk = new RecordingHistorySdk();
++    sdk.messages['s1'] = makeMessages(450);
++
++    const fifty = new HistoryService({ sdk, pageSize: 50 });
++    const page = await fifty.getPage('s1');
++    expect(page.total).toBe(450);
++    expect(page.offset).toBe(400);
++    expect(page.hasMore).toBe(true);
++    expect(page.items).toHaveLength(50);
++    expect(page.items[0]).toEqual({ kind: 'user', id: 'u-400', text: 'message 400' });
++    expect(page.items[49]).toEqual({ kind: 'user', id: 'u-449', text: 'message 449' });
++
++    const huge = new HistoryService({ sdk, pageSize: 9999 });
++    const clamped = await huge.getPage('s1');
++    expect(clamped.offset).toBe(0);
++    expect(clamped.items).toHaveLength(450);
++    expect(clamped.hasMore).toBe(false);
++  });
++});
+diff --git a/tests/server/session-catalog.test.ts b/tests/server/session-catalog.test.ts
+new file mode 100644
+index 0000000..e0e0f65
+--- /dev/null
++++ b/tests/server/session-catalog.test.ts
+@@ -0,0 +1,464 @@
++import { describe, expect, it } from 'vitest';
++import type { SDKSessionInfo } from '@anthropic-ai/claude-agent-sdk';
++import { SessionCatalog, type RuntimeSessionLite } from '../../server/session-catalog';
++import type { SessionPreferences, StateStore } from '../../server/state-store';
++import { FakeSdkAdapter } from '../helpers/fake-sdk';
++
++type SeedSession = SDKSessionInfo & { programmatic?: boolean };
++
++class RecordingCatalogSdk extends FakeSdkAdapter {
++  readonly listCalls: Array<{ includeProgrammatic?: boolean } | undefined> = [];
++  readonly infoCalls: string[] = [];
++  infoOnlySessions: SDKSessionInfo[] = [];
++
++  override async listSessions(opts?: { includeProgrammatic?: boolean }): Promise<SDKSessionInfo[]> {
++    this.listCalls.push(opts);
++    return super.listSessions(opts);
++  }
++
++  override async getSessionInfo(sessionId: string): Promise<SDKSessionInfo | undefined> {
++    this.infoCalls.push(sessionId);
++    const infoOnly = this.infoOnlySessions.find((session) => session.sessionId === sessionId);
++    if (infoOnly !== undefined) {
++      return infoOnly;
++    }
++    return super.getSessionInfo(sessionId);
++  }
++}
++
++class FakeState implements Pick<StateStore, 'listWebSessionIds' | 'isWebSession' | 'getPreferences'> {
++  webSessionIds: string[] = [];
++  preferences = new Map<string, SessionPreferences>();
++
++  listWebSessionIds(): string[] {
++    return [...this.webSessionIds];
++  }
++
++  isWebSession(sessionId: string): boolean {
++    return this.webSessionIds.includes(sessionId);
++  }
++
++  getPreferences(sessionId: string): SessionPreferences | undefined {
++    const prefs = this.preferences.get(sessionId);
++    return prefs === undefined ? undefined : { ...prefs };
++  }
++}
++
++interface SeededCatalog {
++  catalog: SessionCatalog;
++  sdk: RecordingCatalogSdk;
++  state: FakeState;
++  runtimeRef: { list: RuntimeSessionLite[] };
++}
++
++function seedCatalog(): SeededCatalog {
++  const sdk = new RecordingCatalogSdk();
++  sdk.sessions = [
++    {
++      sessionId: 'ext1',
++      summary: 'Ext summary',
++      customTitle: 'Ext custom',
++      firstPrompt: 'ext prompt',
++      cwd: 'C:/proj/a',
++      gitBranch: 'main',
++      lastModified: 30,
++      createdAt: 5,
++    },
++    {
++      sessionId: 'int1',
++      summary: 'Internal summary',
++      cwd: 'C:/proj/b',
++      lastModified: 20,
++      programmatic: true,
++    },
++    {
++      sessionId: 'arch1',
++      summary: 'Archived summary',
++      cwd: 'C:/proj/a',
++      lastModified: 15,
++      archived: true,
++    },
++  ] as SeedSession[];
++  sdk.infoOnlySessions = [
++    {
++      sessionId: 'web1',
++      summary: 'Web summary',
++      cwd: 'C:/proj/b',
++      lastModified: 25,
++    },
++  ];
++
++  const state = new FakeState();
++  state.webSessionIds = ['web1'];
++
++  const runtimeRef: { list: RuntimeSessionLite[] } = {
++    list: [
++      {
++        sessionId: 'web2',
++        cwd: 'C:/proj/a',
++        status: 'running',
++        model: 'sonnet',
++        permissionMode: 'default',
++        queuedCount: 1,
++        lastActivityAt: 40,
++        titleHint: '新任务',
++      },
++    ],
++  };
++
++  const catalog = new SessionCatalog({
++    sdk,
++    state,
++    runtimeSessions: () => runtimeRef.list,
++  });
++
++  return { catalog, sdk, state, runtimeRef };
++}
++
++describe('SessionCatalog', () => {
++  it('refreshes with both list scopes and fetches missing recorded web sessions via getSessionInfo', async () => {
++    const { catalog, sdk } = seedCatalog();
++    await catalog.refresh();
++
++    expect(sdk.listCalls).toHaveLength(2);
++    expect(sdk.listCalls).toContainEqual({ includeProgrammatic: false });
++    expect(sdk.listCalls).toContainEqual({ includeProgrammatic: true });
++    expect(sdk.infoCalls).toEqual(['web1']);
++  });
++
++  it('default scope excludes internal and archived sessions but includes external, web, and runtime-only sessions', async () => {
++    const { catalog } = seedCatalog();
++    await catalog.refresh();
++
++    const sessions = catalog.getSessions({ scope: 'default', includeArchived: false });
++    expect(sessions.map((session) => session.sessionId)).toEqual(['web2', 'ext1', 'web1']);
++    expect(sessions.some((session) => session.sessionId === 'int1')).toBe(false);
++    expect(sessions.some((session) => session.sessionId === 'arch1')).toBe(false);
++  });
++
++  it("scope 'all' includes internal sessions and includeArchived includes archived sessions", async () => {
++    const { catalog } = seedCatalog();
++    await catalog.refresh();
++
++    const allSessions = catalog.getSessions({ scope: 'all', includeArchived: true });
++    expect(allSessions.map((session) => session.sessionId)).toEqual([
++      'web2',
++      'ext1',
++      'web1',
++      'int1',
++      'arch1',
++    ]);
++    const internal = allSessions.find((session) => session.sessionId === 'int1');
++    expect(internal?.source).toBe('internal');
++    expect(internal?.status).toBe('external');
++    const archived = allSessions.find((session) => session.sessionId === 'arch1');
++    expect(archived?.archived).toBe(true);
++
++    const allNotArchived = catalog.getSessions({ scope: 'all', includeArchived: false });
++    expect(allNotArchived.map((session) => session.sessionId)).toEqual(['web2', 'ext1', 'web1', 'int1']);
++    const defaultArchived = catalog.getSessions({ scope: 'default', includeArchived: true });
++    expect(defaultArchived.map((session) => session.sessionId)).toEqual([
++      'web2',
++      'ext1',
++      'web1',
++      'arch1',
++    ]);
++  });
++
++  it('derives source, title, and status for web, external, and runtime-only sessions', async () => {
++    const { catalog } = seedCatalog();
++    await catalog.refresh();
++
++    const sessions = catalog.getSessions({ scope: 'default', includeArchived: false });
++
++    const web1 = sessions.find((session) => session.sessionId === 'web1');
++    expect(web1).toMatchObject({
++      title: 'Web summary',
++      summary: 'Web summary',
++      source: 'web',
++      status: 'idle',
++      runtimeActive: false,
++      queuedCount: 0,
++      cwd: 'C:/proj/b',
++      lastModified: 25,
++    });
++
++    const ext1 = sessions.find((session) => session.sessionId === 'ext1');
++    expect(ext1).toMatchObject({
++      title: 'Ext custom',
++      summary: 'Ext summary',
++      firstPrompt: 'ext prompt',
++      source: 'external',
++      status: 'external',
++      runtimeActive: false,
++      queuedCount: 0,
++      cwd: 'C:/proj/a',
++      gitBranch: 'main',
++      lastModified: 30,
++      createdAt: 5,
++    });
++
++    const web2 = sessions.find((session) => session.sessionId === 'web2');
++    expect(web2).toMatchObject({
++      title: '新任务',
++      source: 'external',
++      status: 'running',
++      model: 'sonnet',
++      permissionMode: 'default',
++      runtimeActive: true,
++      queuedCount: 1,
++      cwd: 'C:/proj/a',
++      lastModified: 40,
++    });
++  });
++
++  it('applies the runtime overlay live without requiring another refresh', async () => {
++    const { catalog, runtimeRef } = seedCatalog();
++    await catalog.refresh();
++
++    runtimeRef.list = [
++      ...runtimeRef.list,
++      {
++        sessionId: 'ext1',
++        cwd: 'C:/proj/a',
++        status: 'waiting_permission',
++        model: 'opus',
++        permissionMode: 'plan',
++        queuedCount: 3,
++        lastActivityAt: 45,
++      },
++    ];
++
++    const sessions = catalog.getSessions({ scope: 'default', includeArchived: false });
++    const ext1 = sessions.find((session) => session.sessionId === 'ext1');
++    expect(ext1).toMatchObject({
++      title: 'Ext custom',
++      source: 'external',
++      status: 'waiting_permission',
++      model: 'opus',
++      permissionMode: 'plan',
++      runtimeActive: true,
++      queuedCount: 3,
++    });
++  });
++
++  it('groups sessions into projects by cwd with sorted sessions, counts, and derived names', async () => {
++    const { catalog } = seedCatalog();
++    await catalog.refresh();
++
++    const projects = catalog.getProjects({ scope: 'default', includeArchived: false });
++    expect(projects).toHaveLength(2);
++
++    const projectA = projects.find((project) => project.key === 'C:/proj/a');
++    expect(projectA).toBeDefined();
++    expect(projectA?.name).toBe('a');
++    expect(projectA?.cwd).toBe('C:/proj/a');
++    expect(projectA?.sessions.map((session) => session.sessionId)).toEqual(['web2', 'ext1']);
++
++    const projectB = projects.find((project) => project.key === 'C:/proj/b');
++    expect(projectB).toBeDefined();
++    expect(projectB?.name).toBe('b');
++    expect(projectB?.cwd).toBe('C:/proj/b');
++    expect(projectB?.sessions.map((session) => session.sessionId)).toEqual(['web1']);
++  });
++
++  it('derives project names for drive roots and the unknown group', async () => {
++    const sdk = new RecordingCatalogSdk();
++    sdk.sessions = [
++      { sessionId: 'root1', summary: 'Root', cwd: 'C:/', lastModified: 30 },
++      { sessionId: 'win1', summary: 'Win', cwd: 'C:\\proj\\win', lastModified: 20 },
++      { sessionId: 'nocwd', summary: 'No cwd', lastModified: 10 },
++    ] as SeedSession[];
++    const state = new FakeState();
++    const catalog = new SessionCatalog({ sdk, state, runtimeSessions: () => [] });
++    await catalog.refresh();
++
++    const projects = catalog.getProjects({ scope: 'default', includeArchived: false });
++
++    const rootProject = projects.find((project) => project.key === 'C:/');
++    expect(rootProject?.name).toBe('C:/');
++    expect(rootProject?.cwd).toBe('C:/');
++
++    const winProject = projects.find((project) => project.key === 'C:\\proj\\win');
++    expect(winProject?.name).toBe('win');
++
++    const unknownProject = projects.find((project) => project.key === 'unknown');
++    expect(unknownProject?.name).toBe('未知目录');
++    expect(unknownProject?.cwd).toBeUndefined();
++    expect(unknownProject?.sessions.map((session) => session.sessionId)).toEqual(['nocwd']);
++  });
++
++  it('findSession searches all, archived, internal, and runtime sessions regardless of filters', async () => {
++    const { catalog } = seedCatalog();
++    await catalog.refresh();
++
++    expect(catalog.findSession('web1')).toMatchObject({ source: 'web', status: 'idle' });
++    expect(catalog.findSession('int1')).toMatchObject({ source: 'internal', status: 'external' });
++    expect(catalog.findSession('arch1')).toMatchObject({ archived: true, source: 'external' });
++    expect(catalog.findSession('web2')).toMatchObject({
++      title: '新任务',
++      status: 'running',
++      runtimeActive: true,
++    });
++    expect(catalog.findSession('missing')).toBeUndefined();
++  });
++
++  it('allowedRoots contains deduped cwds across all known sessions and runtime sessions', async () => {
++    const { catalog } = seedCatalog();
++    await catalog.refresh();
++
++    expect(catalog.allowedRoots()).toEqual(['C:/proj/a', 'C:/proj/b']);
++
++    const sdk = new RecordingCatalogSdk();
++    sdk.sessions = [
++      { sessionId: 's1', summary: 'One', cwd: 'C:/proj/a', lastModified: 4 },
++      { sessionId: 's2', summary: 'Two', cwd: 'c:/proj/a', lastModified: 3 },
++      { sessionId: 's3', summary: 'Three', cwd: 'C:/proj/b', lastModified: 2 },
++      { sessionId: 's4', summary: 'No cwd', lastModified: 1 },
++    ] as SeedSession[];
++    const state = new FakeState();
++    const runtimeRef: { list: RuntimeSessionLite[] } = {
++      list: [
++        {
++          sessionId: 'r1',
++          cwd: 'C:/PROJ/B',
++          status: 'idle',
++          permissionMode: 'default',
++          queuedCount: 0,
++          lastActivityAt: 10,
++        },
++        {
++          sessionId: 'r2',
++          cwd: 'C:/proj/c',
++          status: 'idle',
++          permissionMode: 'default',
++          queuedCount: 0,
++          lastActivityAt: 9,
++        },
++      ],
++    };
++    const catalog2 = new SessionCatalog({ sdk, state, runtimeSessions: () => runtimeRef.list });
++    await catalog2.refresh();
++
++    const roots = catalog2.allowedRoots();
++    expect(roots).toHaveLength(3);
++    expect(roots.map((root) => root.toLowerCase()).sort()).toEqual([
++      'c:/proj/a',
++      'c:/proj/b',
++      'c:/proj/c',
++    ]);
++    expect(roots).toContain('C:/proj/a');
++    expect(roots).toContain('C:/proj/b');
++    expect(roots).toContain('C:/proj/c');
++  });
++
++  it('skips undefined getSessionInfo results and omits stale recorded web ids', async () => {
++    const { catalog, sdk, state } = seedCatalog();
++    state.webSessionIds = ['web1', 'stale-web'];
++    await catalog.refresh();
++
++    expect(sdk.infoCalls).toEqual(['web1', 'stale-web']);
++    const sessions = catalog.getSessions({ scope: 'default', includeArchived: false });
++    expect(sessions.map((session) => session.sessionId)).toEqual(['web2', 'ext1', 'web1']);
++    expect(catalog.findSession('stale-web')).toBeUndefined();
++    expect(catalog.allowedRoots()).toEqual(['C:/proj/a', 'C:/proj/b']);
++  });
++
++  it('does not call getSessionInfo for recorded web sessions already present in list results', async () => {
++    const { catalog, sdk, state } = seedCatalog();
++    state.webSessionIds = ['ext1'];
++    await catalog.refresh();
++
++    expect(sdk.infoCalls).toEqual([]);
++    expect(catalog.findSession('ext1')).toMatchObject({ source: 'web', status: 'idle' });
++  });
++
++  it('synthesizes runtime-only sessions as web when recorded and uses stored preferences when inactive', async () => {
++    const { catalog, state, runtimeRef } = seedCatalog();
++    state.webSessionIds = ['web1', 'web3'];
++    state.preferences.set('web1', { model: 'haiku', permissionMode: 'plan' });
++    runtimeRef.list = [
++      ...runtimeRef.list,
++      {
++        sessionId: 'web3',
++        cwd: 'C:/proj/c',
++        status: 'idle',
++        model: 'opus',
++        permissionMode: 'acceptEdits',
++        queuedCount: 0,
++        lastActivityAt: 35,
++        titleHint: '新网页会话',
++      },
++    ];
++    await catalog.refresh();
++
++    const sessions = catalog.getSessions({ scope: 'default', includeArchived: false });
++    const web1 = sessions.find((session) => session.sessionId === 'web1');
++    expect(web1).toMatchObject({
++      source: 'web',
++      status: 'idle',
++      runtimeActive: false,
++      model: 'haiku',
++      permissionMode: 'plan',
++    });
++
++    const web3 = sessions.find((session) => session.sessionId === 'web3');
++    expect(web3).toMatchObject({
++      title: '新网页会话',
++      source: 'web',
++      status: 'idle',
++      model: 'opus',
++      permissionMode: 'acceptEdits',
++      runtimeActive: true,
++      queuedCount: 0,
++      cwd: 'C:/proj/c',
++      lastModified: 35,
++    });
++  });
++
++  it('falls back through title sources and uses the default title when all are empty', async () => {
++    const sdk = new RecordingCatalogSdk();
++    sdk.sessions = [
++      {
++        sessionId: 'prompt-only',
++        summary: '',
++        firstPrompt: 'First prompt title',
++        cwd: 'C:/proj/a',
++        lastModified: 30,
++      },
++      {
++        sessionId: 'hint-only',
++        summary: '',
++        cwd: 'C:/proj/a',
++        lastModified: 20,
++      },
++      {
++        sessionId: 'untitled',
++        summary: '',
++        firstPrompt: '',
++        cwd: 'C:/proj/a',
++        lastModified: 10,
++      },
++    ] as SeedSession[];
++    const state = new FakeState();
++    const runtimeRef: { list: RuntimeSessionLite[] } = {
++      list: [
++        {
++          sessionId: 'hint-only',
++          cwd: 'C:/proj/a',
++          status: 'running',
++          permissionMode: 'default',
++          queuedCount: 0,
++          lastActivityAt: 25,
++          titleHint: 'Hint title',
++        },
++      ],
++    };
++    const catalog = new SessionCatalog({ sdk, state, runtimeSessions: () => runtimeRef.list });
++    await catalog.refresh();
++
++    expect(catalog.findSession('prompt-only')?.title).toBe('First prompt title');
++    expect(catalog.findSession('hint-only')?.title).toBe('Hint title');
++    expect(catalog.findSession('untitled')?.title).toBe('(无标题)');
++  });
++});

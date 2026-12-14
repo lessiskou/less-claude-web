@@ -1,0 +1,1001 @@
+# Review package: 250cbb2..HEAD
+
+## Commits
+commit 94d08baf0f776ae218c0b8a9fb748f5be79a27de2eaa9eed400bcb796e897b85
+Author: kouqiang <505347863@qq.com>
+Date:   Mon Dec 14 23:06:45 2026 +0800
+
+    feat: 权限与提问代理
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+## Files changed
+ server/permissions.ts            | 307 ++++++++++++++++++
+ tests/server/permissions.test.ts | 665 +++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 972 insertions(+)
+
+## Diff
+diff --git a/server/permissions.ts b/server/permissions.ts
+new file mode 100644
+index 0000000..62c2527
+--- /dev/null
++++ b/server/permissions.ts
+@@ -0,0 +1,307 @@
++import type { PermissionResult, PermissionUpdate } from '@anthropic-ai/claude-agent-sdk';
++import type {
++  PermissionDecision,
++  PermissionOutcome,
++  PermissionRequest,
++  QuestionRequest,
++  ServerEvent,
++  ToolCallDetail,
++} from '../shared/types';
++import type { PermissionsPort, ToolPermissionParams } from './runtime/runtime';
++import { deriveToolCallDetail, parseAskUserQuestionInput } from './sdk/mapping';
++
++const ASK_USER_QUESTION_TOOL = 'AskUserQuestion';
++const INVALID_QUESTION_MESSAGE = '无法解析问题请求。';
++const DEFAULT_DENY_MESSAGE = '用户拒绝了此操作。';
++
++export interface PermissionBrokerDeps {
++  emit: (event: ServerEvent) => void;
++  now?: () => number;
++}
++
++interface PendingEntryBase {
++  dto: PermissionRequest | QuestionRequest;
++  promise: Promise<PermissionResult | null>;
++  resolve: (result: PermissionResult | null) => void;
++  suggestions: PermissionUpdate[] | undefined;
++  signalCleanup: () => void;
++}
++
++interface PendingPermissionEntry extends PendingEntryBase {
++  kind: 'permission';
++  dto: PermissionRequest;
++}
++
++interface PendingQuestionEntry extends PendingEntryBase {
++  kind: 'question';
++  dto: QuestionRequest;
++  originalQuestions: unknown;
++}
++
++type PendingEntry = PendingPermissionEntry | PendingQuestionEntry;
++
++interface Deferred<T> {
++  promise: Promise<T>;
++  resolve: (value: T) => void;
++}
++
++function createDeferred<T>(): Deferred<T> {
++  let resolve!: (value: T) => void;
++  const promise = new Promise<T>((res) => {
++    resolve = res;
++  });
++  return { promise, resolve };
++}
++
++function pendingKey(sessionId: string, requestId: string): string {
++  return `${sessionId}:${requestId}`;
++}
++
++function cloneToolDetail(detail: ToolCallDetail): ToolCallDetail {
++  if (detail.kind === 'generic') {
++    return { ...detail, input: { ...detail.input } };
++  }
++  return { ...detail };
++}
++
++export class PermissionBroker implements PermissionsPort {
++  private readonly emit: (event: ServerEvent) => void;
++  private readonly now: () => number;
++  private readonly pending = new Map<string, PendingEntry>();
++
++  constructor(deps: PermissionBrokerDeps) {
++    this.emit = deps.emit;
++    this.now = deps.now ?? (() => Date.now());
++  }
++
++  handleToolPermission(params: ToolPermissionParams): Promise<PermissionResult | null> {
++    const key = pendingKey(params.sessionId, params.requestId);
++    const existing = this.pending.get(key);
++    if (existing !== undefined) {
++      return existing.promise;
++    }
++    if (params.signal.aborted) {
++      return Promise.resolve(null);
++    }
++    if (params.toolName === ASK_USER_QUESTION_TOOL) {
++      return this.createQuestionEntry(params, key);
++    }
++    return this.createPermissionEntry(params, key);
++  }
++
++  cancelForSession(sessionId: string): void {
++    const targets: Array<[string, PendingEntry]> = [];
++    for (const [key, entry] of this.pending) {
++      if (entry.dto.sessionId === sessionId) {
++        targets.push([key, entry]);
++      }
++    }
++    for (const [key, entry] of targets) {
++      this.cancelEntry(key, entry);
++    }
++  }
++
++  resolvePermission(input: {
++    sessionId: string;
++    requestId: string;
++    decision: PermissionDecision;
++  }): boolean {
++    const key = pendingKey(input.sessionId, input.requestId);
++    const entry = this.pending.get(key);
++    if (entry === undefined || entry.kind !== 'permission') {
++      return false;
++    }
++    this.pending.delete(key);
++    entry.signalCleanup();
++
++    const decision = input.decision;
++    let result: PermissionResult;
++    let outcome: PermissionOutcome;
++    if (decision.decision === 'allow') {
++      result = { behavior: 'allow' };
++      outcome = 'allow';
++    } else if (decision.decision === 'allow_session') {
++      const suggestions = entry.suggestions;
++      if (suggestions !== undefined && suggestions.length > 0) {
++        result = { behavior: 'allow', updatedPermissions: suggestions };
++        outcome = 'allow_session';
++      } else {
++        result = { behavior: 'allow' };
++        outcome = 'allow';
++      }
++    } else {
++      result = {
++        behavior: 'deny',
++        message: decision.message?.trim() || DEFAULT_DENY_MESSAGE,
++      };
++      outcome = 'deny';
++    }
++
++    this.emitEvent({
++      type: 'permission_resolved',
++      sessionId: input.sessionId,
++      requestId: input.requestId,
++      outcome,
++    });
++    entry.resolve(result);
++    return true;
++  }
++
++  resolveQuestion(input: {
++    sessionId: string;
++    requestId: string;
++    answers: Record<string, string>;
++  }): boolean {
++    const key = pendingKey(input.sessionId, input.requestId);
++    const entry = this.pending.get(key);
++    if (entry === undefined || entry.kind !== 'question') {
++      return false;
++    }
++    this.pending.delete(key);
++    entry.signalCleanup();
++
++    this.emitEvent({
++      type: 'permission_resolved',
++      sessionId: input.sessionId,
++      requestId: input.requestId,
++      outcome: 'allow',
++    });
++    entry.resolve({
++      behavior: 'allow',
++      updatedInput: { questions: entry.originalQuestions, answers: input.answers },
++    });
++    return true;
++  }
++
++  getPendingPermissions(): PermissionRequest[] {
++    const requests: PermissionRequest[] = [];
++    for (const entry of this.pending.values()) {
++      if (entry.kind === 'permission') {
++        requests.push({ ...entry.dto, detail: cloneToolDetail(entry.dto.detail) });
++      }
++    }
++    return requests;
++  }
++
++  getPendingQuestions(): QuestionRequest[] {
++    const requests: QuestionRequest[] = [];
++    for (const entry of this.pending.values()) {
++      if (entry.kind === 'question') {
++        requests.push({
++          ...entry.dto,
++          questions: entry.dto.questions.map((question) => ({
++            ...question,
++            options: question.options.map((option) => ({ ...option })),
++          })),
++        });
++      }
++    }
++    return requests;
++  }
++
++  private createPermissionEntry(
++    params: ToolPermissionParams,
++    key: string,
++  ): Promise<PermissionResult | null> {
++    const suggestions = params.suggestions;
++    const request: PermissionRequest = {
++      requestId: params.requestId,
++      sessionId: params.sessionId,
++      toolUseId: params.toolUseId,
++      toolName: params.toolName,
++      canAllowForSession: (suggestions?.length ?? 0) > 0,
++      detail: deriveToolCallDetail(params.toolName, params.input),
++      createdAt: this.now(),
++    };
++    if (params.title !== undefined) {
++      request.title = params.title;
++    }
++    if (params.description !== undefined) {
++      request.description = params.description;
++    }
++    if (params.decisionReason !== undefined) {
++      request.decisionReason = params.decisionReason;
++    }
++    if (params.blockedPath !== undefined) {
++      request.blockedPath = params.blockedPath;
++    }
++
++    const deferred = createDeferred<PermissionResult | null>();
++    const entry: PendingPermissionEntry = {
++      kind: 'permission',
++      dto: request,
++      promise: deferred.promise,
++      resolve: deferred.resolve,
++      suggestions,
++      signalCleanup: () => undefined,
++    };
++    this.trackPending(key, entry, params.signal);
++    this.emitEvent({ type: 'permission_request', sessionId: params.sessionId, request });
++    return entry.promise;
++  }
++
++  private createQuestionEntry(
++    params: ToolPermissionParams,
++    key: string,
++  ): Promise<PermissionResult | null> {
++    const questions = parseAskUserQuestionInput(params.input);
++    if (questions === null) {
++      return Promise.resolve({ behavior: 'deny', message: INVALID_QUESTION_MESSAGE });
++    }
++
++    const request: QuestionRequest = {
++      requestId: params.requestId,
++      sessionId: params.sessionId,
++      toolUseId: params.toolUseId,
++      questions,
++      createdAt: this.now(),
++    };
++    const deferred = createDeferred<PermissionResult | null>();
++    const entry: PendingQuestionEntry = {
++      kind: 'question',
++      dto: request,
++      promise: deferred.promise,
++      resolve: deferred.resolve,
++      suggestions: undefined,
++      originalQuestions: params.input.questions,
++      signalCleanup: () => undefined,
++    };
++    this.trackPending(key, entry, params.signal);
++    this.emitEvent({ type: 'question_request', sessionId: params.sessionId, request });
++    return entry.promise;
++  }
++
++  private trackPending(key: string, entry: PendingEntry, signal: AbortSignal): void {
++    const onAbort = (): void => {
++      this.cancelEntry(key, entry);
++    };
++    signal.addEventListener('abort', onAbort, { once: true });
++    entry.signalCleanup = () => {
++      signal.removeEventListener('abort', onAbort);
++    };
++    this.pending.set(key, entry);
++  }
++
++  private cancelEntry(key: string, entry: PendingEntry): void {
++    if (this.pending.get(key) !== entry) {
++      return;
++    }
++    this.pending.delete(key);
++    entry.signalCleanup();
++    this.emitEvent({
++      type: 'permission_resolved',
++      sessionId: entry.dto.sessionId,
++      requestId: entry.dto.requestId,
++      outcome: 'cancelled',
++    });
++    entry.resolve(null);
++  }
++
++  private emitEvent(event: ServerEvent): void {
++    try {
++      this.emit(event);
++    } catch {
++      // A failing broadcaster must not strand pending permission promises.
++    }
++  }
++}
+diff --git a/tests/server/permissions.test.ts b/tests/server/permissions.test.ts
+new file mode 100644
+index 0000000..4a4ebd1
+--- /dev/null
++++ b/tests/server/permissions.test.ts
+@@ -0,0 +1,665 @@
++import { describe, expect, it } from 'vitest';
++import type { PermissionUpdate } from '@anthropic-ai/claude-agent-sdk';
++import type { ServerEvent } from '../../shared/types';
++import type { ToolPermissionParams } from '../../server/runtime/runtime';
++import { PermissionBroker } from '../../server/permissions';
++
++type PermissionRequestEvent = Extract<ServerEvent, { type: 'permission_request' }>;
++type QuestionRequestEvent = Extract<ServerEvent, { type: 'question_request' }>;
++type PermissionResolvedEvent = Extract<ServerEvent, { type: 'permission_resolved' }>;
++
++const RAW_QUESTIONS = [
++  {
++    question: 'Which database?',
++    header: 'Database',
++    options: [
++      { label: 'Postgres', description: 'Relational' },
++      { label: 'SQLite', description: 'Embedded', preview: 'file.db' },
++    ],
++    multiSelect: false,
++  },
++  {
++    question: 'Which features?',
++    options: [{ label: 'Auth' }, { label: 'Search', description: 'Full text search' }],
++    multiSelect: true,
++    extraField: 'kept-in-original',
++  },
++];
++
++const NORMALIZED_QUESTIONS = [
++  {
++    question: 'Which database?',
++    header: 'Database',
++    options: [
++      { label: 'Postgres', description: 'Relational' },
++      { label: 'SQLite', description: 'Embedded', preview: 'file.db' },
++    ],
++    multiSelect: false,
++  },
++  {
++    question: 'Which features?',
++    header: '',
++    options: [
++      { label: 'Auth', description: '' },
++      { label: 'Search', description: 'Full text search' },
++    ],
++    multiSelect: true,
++  },
++];
++
++const SUGGESTIONS: PermissionUpdate[] = [
++  {
++    type: 'addRules',
++    rules: [{ toolName: 'Bash', ruleContent: 'npm test' }],
++    behavior: 'allow',
++    destination: 'session',
++  },
++];
++
++interface Harness {
++  broker: PermissionBroker;
++  events: ServerEvent[];
++}
++
++function createHarness(now: () => number = () => 1_000): Harness {
++  const events: ServerEvent[] = [];
++  const broker = new PermissionBroker({
++    emit: (event) => {
++      events.push(event);
++    },
++    now,
++  });
++  return { broker, events };
++}
++
++function makeParams(overrides: Partial<ToolPermissionParams> = {}): ToolPermissionParams {
++  const { signal, ...rest } = overrides;
++  return {
++    sessionId: 'session-1',
++    toolName: 'Bash',
++    input: { command: 'npm test' },
++    requestId: 'req-1',
++    toolUseId: 'tool-1',
++    ...rest,
++    signal: signal ?? new AbortController().signal,
++  };
++}
++
++function makeAskParams(overrides: Partial<ToolPermissionParams> = {}): ToolPermissionParams {
++  return makeParams({
++    toolName: 'AskUserQuestion',
++    input: { questions: RAW_QUESTIONS },
++    requestId: 'q-1',
++    toolUseId: 'tool-q',
++    ...overrides,
++  });
++}
++
++function permissionRequests(events: ServerEvent[]): PermissionRequestEvent[] {
++  return events.filter((event): event is PermissionRequestEvent => event.type === 'permission_request');
++}
++
++function questionRequests(events: ServerEvent[]): QuestionRequestEvent[] {
++  return events.filter((event): event is QuestionRequestEvent => event.type === 'question_request');
++}
++
++function resolvedEvents(events: ServerEvent[]): PermissionResolvedEvent[] {
++  return events.filter((event): event is PermissionResolvedEvent => event.type === 'permission_resolved');
++}
++
++describe('PermissionBroker', () => {
++  it('emits permission_request for a Bash tool and resolves allow', async () => {
++    const { broker, events } = createHarness();
++    const pending = broker.handleToolPermission(makeParams());
++
++    expect(events).toEqual([
++      {
++        type: 'permission_request',
++        sessionId: 'session-1',
++        request: {
++          requestId: 'req-1',
++          sessionId: 'session-1',
++          toolUseId: 'tool-1',
++          toolName: 'Bash',
++          canAllowForSession: false,
++          detail: { kind: 'bash', command: 'npm test' },
++          createdAt: 1_000,
++        },
++      },
++    ]);
++    expect(broker.getPendingPermissions()).toHaveLength(1);
++    expect(broker.getPendingQuestions()).toEqual([]);
++
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-1',
++        requestId: 'req-1',
++        decision: { decision: 'allow' },
++      }),
++    ).toBe(true);
++
++    await expect(pending).resolves.toEqual({ behavior: 'allow' });
++    expect(events).toHaveLength(2);
++    expect(events[1]).toEqual({
++      type: 'permission_resolved',
++      sessionId: 'session-1',
++      requestId: 'req-1',
++      outcome: 'allow',
++    });
++    expect(broker.getPendingPermissions()).toEqual([]);
++  });
++
++  it('forwards optional request metadata when provided', async () => {
++    const { broker, events } = createHarness();
++    const pending = broker.handleToolPermission(
++      makeParams({
++        toolName: 'Write',
++        input: { file_path: 'C:/repo/out.txt', content: 'hello' },
++        title: '写入文件',
++        description: 'Write output.txt',
++        decisionReason: 'File is outside the working directory',
++        blockedPath: 'C:/repo/out.txt',
++      }),
++    );
++
++    const request = permissionRequests(events)[0]?.request;
++    expect(request).toEqual({
++      requestId: 'req-1',
++      sessionId: 'session-1',
++      toolUseId: 'tool-1',
++      toolName: 'Write',
++      title: '写入文件',
++      description: 'Write output.txt',
++      decisionReason: 'File is outside the working directory',
++      blockedPath: 'C:/repo/out.txt',
++      canAllowForSession: false,
++      detail: {
++        kind: 'write',
++        filePath: 'C:/repo/out.txt',
++        contentPreview: 'hello',
++        truncated: false,
++      },
++      createdAt: 1_000,
++    });
++
++    broker.resolvePermission({
++      sessionId: 'session-1',
++      requestId: 'req-1',
++      decision: { decision: 'allow' },
++    });
++    await pending;
++  });
++
++  it('uses a custom now() clock for createdAt', () => {
++    const { broker, events } = createHarness(() => 123_456);
++    void broker.handleToolPermission(makeParams());
++    expect(permissionRequests(events)[0]?.request.createdAt).toBe(123_456);
++  });
++
++  it('maps deny reasons and falls back to the default message for blank reasons', async () => {
++    const { broker, events } = createHarness();
++
++    const withReason = broker.handleToolPermission(makeParams({ requestId: 'deny-reason' }));
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-1',
++        requestId: 'deny-reason',
++        decision: { decision: 'deny', message: '  Command is too risky  ' },
++      }),
++    ).toBe(true);
++    await expect(withReason).resolves.toEqual({ behavior: 'deny', message: 'Command is too risky' });
++
++    const blankReason = broker.handleToolPermission(makeParams({ requestId: 'deny-blank' }));
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-1',
++        requestId: 'deny-blank',
++        decision: { decision: 'deny', message: '   ' },
++      }),
++    ).toBe(true);
++    await expect(blankReason).resolves.toEqual({
++      behavior: 'deny',
++      message: '用户拒绝了此操作。',
++    });
++
++    const missingReason = broker.handleToolPermission(makeParams({ requestId: 'deny-missing' }));
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-1',
++        requestId: 'deny-missing',
++        decision: { decision: 'deny' },
++      }),
++    ).toBe(true);
++    await expect(missingReason).resolves.toEqual({
++      behavior: 'deny',
++      message: '用户拒绝了此操作。',
++    });
++
++    expect(
++      resolvedEvents(events).map((event) => ({
++        requestId: event.requestId,
++        outcome: event.outcome,
++      })),
++    ).toEqual([
++      { requestId: 'deny-reason', outcome: 'deny' },
++      { requestId: 'deny-blank', outcome: 'deny' },
++      { requestId: 'deny-missing', outcome: 'deny' },
++    ]);
++  });
++
++  it('returns updatedPermissions for allow_session with suggestions and falls back to plain allow without suggestions', async () => {
++    const { broker, events } = createHarness();
++
++    const withSuggestions = broker.handleToolPermission(
++      makeParams({ requestId: 'allow-session', suggestions: SUGGESTIONS }),
++    );
++    expect(permissionRequests(events)[0]?.request.canAllowForSession).toBe(true);
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-1',
++        requestId: 'allow-session',
++        decision: { decision: 'allow_session' },
++      }),
++    ).toBe(true);
++    await expect(withSuggestions).resolves.toEqual({
++      behavior: 'allow',
++      updatedPermissions: SUGGESTIONS,
++    });
++
++    const withoutSuggestions = broker.handleToolPermission(makeParams({ requestId: 'no-suggestions' }));
++    expect(permissionRequests(events)[1]?.request.canAllowForSession).toBe(false);
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-1',
++        requestId: 'no-suggestions',
++        decision: { decision: 'allow_session' },
++      }),
++    ).toBe(true);
++    await expect(withoutSuggestions).resolves.toEqual({ behavior: 'allow' });
++
++    const emptySuggestions = broker.handleToolPermission(
++      makeParams({ requestId: 'empty-suggestions', suggestions: [] }),
++    );
++    expect(permissionRequests(events)[2]?.request.canAllowForSession).toBe(false);
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-1',
++        requestId: 'empty-suggestions',
++        decision: { decision: 'allow_session' },
++      }),
++    ).toBe(true);
++    await expect(emptySuggestions).resolves.toEqual({ behavior: 'allow' });
++
++    expect(
++      resolvedEvents(events).map((event) => ({
++        requestId: event.requestId,
++        outcome: event.outcome,
++      })),
++    ).toEqual([
++      { requestId: 'allow-session', outcome: 'allow_session' },
++      { requestId: 'no-suggestions', outcome: 'allow' },
++      { requestId: 'empty-suggestions', outcome: 'allow' },
++    ]);
++  });
++
++  it('allows only the first resolution and ignores a second response', async () => {
++    const { broker, events } = createHarness();
++    const pending = broker.handleToolPermission(makeParams());
++
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-1',
++        requestId: 'req-1',
++        decision: { decision: 'allow' },
++      }),
++    ).toBe(true);
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-1',
++        requestId: 'req-1',
++        decision: { decision: 'deny', message: 'late' },
++      }),
++    ).toBe(false);
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-other',
++        requestId: 'req-1',
++        decision: { decision: 'allow' },
++      }),
++    ).toBe(false);
++
++    await expect(pending).resolves.toEqual({ behavior: 'allow' });
++    expect(resolvedEvents(events)).toEqual([
++      {
++        type: 'permission_resolved',
++        sessionId: 'session-1',
++        requestId: 'req-1',
++        outcome: 'allow',
++      },
++    ]);
++  });
++
++  it('emits a question_request for AskUserQuestion and resolves answers with the original questions', async () => {
++    const { broker, events } = createHarness();
++    const pending = broker.handleToolPermission(makeAskParams());
++
++    expect(events).toEqual([
++      {
++        type: 'question_request',
++        sessionId: 'session-1',
++        request: {
++          requestId: 'q-1',
++          sessionId: 'session-1',
++          toolUseId: 'tool-q',
++          questions: NORMALIZED_QUESTIONS,
++          createdAt: 1_000,
++        },
++      },
++    ]);
++    expect(permissionRequests(events)).toEqual([]);
++    expect(questionRequests(events)).toHaveLength(1);
++    expect(broker.getPendingQuestions()).toHaveLength(1);
++    expect(broker.getPendingPermissions()).toEqual([]);
++
++    const answers = {
++      'Which database?': 'Postgres',
++      'Which features?': 'Auth, Search',
++    };
++    expect(broker.resolveQuestion({ sessionId: 'session-1', requestId: 'q-1', answers })).toBe(true);
++
++    await expect(pending).resolves.toEqual({
++      behavior: 'allow',
++      updatedInput: { questions: RAW_QUESTIONS, answers },
++    });
++    const result = await pending;
++    if (result?.behavior !== 'allow') {
++      throw new Error('expected allow result');
++    }
++    expect(result.updatedInput?.questions).toEqual(RAW_QUESTIONS);
++    expect(result.updatedInput?.answers).toEqual({
++      'Which database?': 'Postgres',
++      'Which features?': 'Auth, Search',
++    });
++
++    expect(events[1]).toEqual({
++      type: 'permission_resolved',
++      sessionId: 'session-1',
++      requestId: 'q-1',
++      outcome: 'allow',
++    });
++    expect(broker.getPendingQuestions()).toEqual([]);
++  });
++
++  it('denies invalid AskUserQuestion input with the expected message and emits no card', async () => {
++    const { broker, events } = createHarness();
++    const result = await broker.handleToolPermission(
++      makeAskParams({
++        requestId: 'bad-question',
++        input: { questions: [{ question: 'Missing options?', header: 'H', options: [] }] },
++      }),
++    );
++
++    expect(result).toEqual({ behavior: 'deny', message: '无法解析问题请求。' });
++    expect(events).toEqual([]);
++    expect(broker.getPendingPermissions()).toEqual([]);
++    expect(broker.getPendingQuestions()).toEqual([]);
++
++    const missingInput = await broker.handleToolPermission(
++      makeAskParams({ requestId: 'bad-question-2', input: {} }),
++    );
++    expect(missingInput).toEqual({ behavior: 'deny', message: '无法解析问题请求。' });
++    expect(events).toEqual([]);
++  });
++
++  it('keeps a request pending with no clients connected until resolved', async () => {
++    const { broker, events } = createHarness();
++    const pending = broker.handleToolPermission(makeParams());
++
++    let settled = false;
++    const observed = pending.then(() => {
++      settled = true;
++      return 'resolved';
++    });
++    const race = await Promise.race([
++      observed,
++      new Promise<'pending'>((resolve) => {
++        setTimeout(() => resolve('pending'), 25);
++      }),
++    ]);
++
++    expect(race).toBe('pending');
++    expect(settled).toBe(false);
++    expect(broker.getPendingPermissions().map((request) => request.requestId)).toEqual(['req-1']);
++    expect(permissionRequests(events)).toHaveLength(1);
++
++    broker.resolvePermission({
++      sessionId: 'session-1',
++      requestId: 'req-1',
++      decision: { decision: 'allow' },
++    });
++    await expect(observed).resolves.toBe('resolved');
++  });
++
++  it('cancels a pending permission when its abort signal fires', async () => {
++    const { broker, events } = createHarness();
++    const controller = new AbortController();
++    const pending = broker.handleToolPermission(makeParams({ signal: controller.signal }));
++
++    expect(broker.getPendingPermissions()).toHaveLength(1);
++    controller.abort();
++
++    await expect(pending).resolves.toBeNull();
++    expect(broker.getPendingPermissions()).toEqual([]);
++    expect(events).toEqual([
++      expect.objectContaining({ type: 'permission_request' }),
++      {
++        type: 'permission_resolved',
++        sessionId: 'session-1',
++        requestId: 'req-1',
++        outcome: 'cancelled',
++      },
++    ]);
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-1',
++        requestId: 'req-1',
++        decision: { decision: 'allow' },
++      }),
++    ).toBe(false);
++    expect(resolvedEvents(events)).toHaveLength(1);
++  });
++
++  it('cancels a pending question when its abort signal fires', async () => {
++    const { broker, events } = createHarness();
++    const controller = new AbortController();
++    const pending = broker.handleToolPermission(
++      makeAskParams({ signal: controller.signal }),
++    );
++
++    expect(broker.getPendingQuestions()).toHaveLength(1);
++    controller.abort();
++
++    await expect(pending).resolves.toBeNull();
++    expect(broker.getPendingQuestions()).toEqual([]);
++    expect(events[1]).toEqual({
++      type: 'permission_resolved',
++      sessionId: 'session-1',
++      requestId: 'q-1',
++      outcome: 'cancelled',
++    });
++  });
++
++  it('removes the abort listener after a request resolves', async () => {
++    const { broker, events } = createHarness();
++    const controller = new AbortController();
++    const pending = broker.handleToolPermission(makeParams({ signal: controller.signal }));
++
++    broker.resolvePermission({
++      sessionId: 'session-1',
++      requestId: 'req-1',
++      decision: { decision: 'allow' },
++    });
++    await expect(pending).resolves.toEqual({ behavior: 'allow' });
++
++    controller.abort();
++    await Promise.resolve();
++    expect(resolvedEvents(events)).toHaveLength(1);
++    expect(resolvedEvents(events)[0]?.outcome).toBe('allow');
++  });
++
++  it('returns null without creating a card for an already-aborted signal', async () => {
++    const { broker, events } = createHarness();
++    const controller = new AbortController();
++    controller.abort();
++
++    await expect(
++      broker.handleToolPermission(makeParams({ signal: controller.signal })),
++    ).resolves.toBeNull();
++    expect(events).toEqual([]);
++    expect(broker.getPendingPermissions()).toEqual([]);
++  });
++
++  it('cancels pending permissions and questions only for the requested session', async () => {
++    const { broker, events } = createHarness();
++    const first = broker.handleToolPermission(
++      makeParams({ sessionId: 'session-a', requestId: 'a-1' }),
++    );
++    const question = broker.handleToolPermission(
++      makeAskParams({ sessionId: 'session-a', requestId: 'a-q' }),
++    );
++    const second = broker.handleToolPermission(
++      makeParams({ sessionId: 'session-a', requestId: 'a-2' }),
++    );
++    const other = broker.handleToolPermission(
++      makeParams({ sessionId: 'session-b', requestId: 'b-1' }),
++    );
++
++    broker.cancelForSession('session-a');
++
++    await expect(first).resolves.toBeNull();
++    await expect(question).resolves.toBeNull();
++    await expect(second).resolves.toBeNull();
++    expect(broker.getPendingPermissions().map((request) => request.requestId)).toEqual(['b-1']);
++    expect(broker.getPendingQuestions()).toEqual([]);
++
++    const cancelled = resolvedEvents(events)
++      .filter((event) => event.outcome === 'cancelled')
++      .map((event) => `${event.sessionId}:${event.requestId}`);
++    expect(cancelled).toEqual(['session-a:a-1', 'session-a:a-q', 'session-a:a-2']);
++
++    broker.cancelForSession('session-a');
++    broker.cancelForSession('session-missing');
++    expect(resolvedEvents(events)).toHaveLength(3);
++
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-b',
++        requestId: 'b-1',
++        decision: { decision: 'allow' },
++      }),
++    ).toBe(true);
++    await expect(other).resolves.toEqual({ behavior: 'allow' });
++    expect(resolvedEvents(events)[3]).toEqual({
++      type: 'permission_resolved',
++      sessionId: 'session-b',
++      requestId: 'b-1',
++      outcome: 'allow',
++    });
++  });
++
++  it('is idempotent for duplicate requestIds and resolves all waiters with one response', async () => {
++    const { broker, events } = createHarness();
++    const first = broker.handleToolPermission(makeParams({ requestId: 'duplicate' }));
++    const second = broker.handleToolPermission(makeParams({ requestId: 'duplicate' }));
++
++    expect(second).toBe(first);
++    expect(permissionRequests(events)).toHaveLength(1);
++    expect(broker.getPendingPermissions()).toHaveLength(1);
++
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-1',
++        requestId: 'duplicate',
++        decision: { decision: 'allow' },
++      }),
++    ).toBe(true);
++    await expect(Promise.all([first, second])).resolves.toEqual([
++      { behavior: 'allow' },
++      { behavior: 'allow' },
++    ]);
++    expect(resolvedEvents(events)).toHaveLength(1);
++    expect(resolvedEvents(events)[0]?.outcome).toBe('allow');
++    expect(broker.getPendingPermissions()).toEqual([]);
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-1',
++        requestId: 'duplicate',
++        decision: { decision: 'deny' },
++      }),
++    ).toBe(false);
++    expect(resolvedEvents(events)).toHaveLength(1);
++  });
++
++  it('ignores matching requests of the wrong kind', async () => {
++    const { broker, events } = createHarness();
++    const permission = broker.handleToolPermission(makeParams({ requestId: 'p-1' }));
++    const question = broker.handleToolPermission(makeAskParams({ requestId: 'q-1' }));
++
++    expect(
++      broker.resolveQuestion({
++        sessionId: 'session-1',
++        requestId: 'p-1',
++        answers: { 'Which database?': 'Postgres' },
++      }),
++    ).toBe(false);
++    expect(
++      broker.resolvePermission({
++        sessionId: 'session-1',
++        requestId: 'q-1',
++        decision: { decision: 'allow' },
++      }),
++    ).toBe(false);
++    expect(resolvedEvents(events)).toEqual([]);
++    expect(broker.getPendingPermissions()).toHaveLength(1);
++    expect(broker.getPendingQuestions()).toHaveLength(1);
++
++    broker.resolvePermission({
++      sessionId: 'session-1',
++      requestId: 'p-1',
++      decision: { decision: 'allow' },
++    });
++    broker.resolveQuestion({
++      sessionId: 'session-1',
++      requestId: 'q-1',
++      answers: { 'Which database?': 'Postgres', 'Which features?': 'Auth' },
++    });
++    await Promise.all([permission, question]);
++  });
++
++  it('returns snapshot copies from pending getters', async () => {
++    const { broker } = createHarness();
++    const permission = broker.handleToolPermission(makeParams());
++    const question = broker.handleToolPermission(makeAskParams());
++
++    const permissions = broker.getPendingPermissions();
++    permissions[0]!.toolName = 'Tampered';
++    permissions.push(...permissions);
++    expect(broker.getPendingPermissions()).toHaveLength(1);
++    expect(broker.getPendingPermissions()[0]?.toolName).toBe('Bash');
++
++    const questions = broker.getPendingQuestions();
++    questions[0]!.questions.push({
++      question: 'Injected?',
++      header: 'Injected',
++      options: [{ label: 'Yes', description: '' }],
++      multiSelect: false,
++    });
++    questions[0]!.questions[0]!.options[0]!.label = 'Tampered';
++    expect(broker.getPendingQuestions()).toHaveLength(1);
++    expect(broker.getPendingQuestions()[0]?.questions).toHaveLength(2);
++    expect(broker.getPendingQuestions()[0]?.questions[0]?.options[0]?.label).toBe('Postgres');
++
++    broker.cancelForSession('session-1');
++    await Promise.all([permission, question]);
++  });
++});

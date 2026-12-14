@@ -1,0 +1,99 @@
+# SDD ledger — plan: docs/superpowers/plans/2026-12-14-claude-code-web-cockpit.md
+
+Worktree: C:\Users\kouqiang\Documents\GitHub\less-claude-web\.claude\worktrees\claude-code-web-cockpit
+Branch: worktree-claude-code-web-cockpit
+Base: a69a01828f0faec9b3c33a13f9bace19425b347e51ada8453c448c2c3e4e25b5
+Spec: docs/superpowers/specs/2026-12-14-claude-code-web-cockpit-design.md (read; binding authority)
+Plan copy in worktree is untracked; final commits exclude it.
+
+## Preflight conflict scan
+
+Table rows list the task(s) sharing a file/interface, what is produced vs consumed, and the ruling.
+
+| Pair / task | Produces -> consumes | Finding / ruling |
+|---|---|---|
+| 1 -> 9 | `buildApp(Config)` -> `buildApp(AppContext)`; 9 creates context + rewrites app + updates health test | Expected staged replacement. Task 9 must update Task 1's health test; Task 1 stays green in isolation. |
+| 1 -> 2 | config constants vs shared constants | Ruling: `HISTORY_PAGE_SIZE`/`WS_PATH` live only in `shared/types.ts` (Task 2); Task 1 exports server-only constants. Task 4/9 import shared for page size/path. |
+| 1 -> 3/6/9/10 | `TOOL_RESULT_PREVIEW_CHARS`, `WRITE_PREVIEW_CHARS`, runtime constants, `LIST_REFRESH_MS`, `TEXT_PREVIEW_LIMIT_BYTES` | Config exports all server-only constants; consumers import them, no duplicate definitions. |
+| 2 -> 3/5/7/8 | `ChatItem`, `PermissionMode`, `PermissionRequest`, `QuestionRequest`, `ClientMessage`/`ServerEvent` | Frozen shared types match adapter, runtime, broker, hub. `PermissionResult`/`PermissionUpdate` stay SDK types (server-only), not re-declared. |
+| 2 -> 6 | `SessionPreferences` excludes bypass; store clears mode on bypass | Matches Global Constraint and manager test 6; Task 6 rules defer persistence to StateStore. |
+| 3 -> 4/5 | `normalizeHistoryMessages`, `normalizeToolResults`, `mapStreamEvent`, `normalizeTurnResult`, `SdkAdapter`, `RuntimeQueryHandle`, `FakeSdkAdapter` | Signatures in Tasks 4/5/6 match Task 3's Produces blocks. Fake supports runtime integration. |
+| 4 -> 6/8 | `RuntimeSessionLite`, `SessionCatalog.findSession/getSessions/allowedRoots`, `HistoryPage` | `RuntimeInfo extends RuntimeSessionLite`; manager runtime overlays flow to catalog; no re-declaration. |
+| 5 -> 6 | `ToolPermissionParams`, `PermissionsPort`, `RuntimeCallbacks/State`, `SessionRuntime` | Manager consumes exact signatures; `SessionRuntime.setPermissionMode` matches adapter handle. |
+| 5 -> 7 | `PermissionsPort.handleToolPermission` and `cancelForSession` | Broker implements both; no extra port methods. |
+| 6 -> 8 | `RuntimeManager.getInfo/sendPrompt/createSession/releaseForHandoff/listRuntimeSessions` | Hub calls only these; event mapping delegated to manager callbacks. |
+| 7 -> 8 | `resolvePermission`, `resolveQuestion`, pending getters | Hub uses these; `permission_resolved` is emitted by broker and broadcast by hub. |
+| 8 -> 9 | `buildBootstrap`, `WsHub`, `bootstrap` payload | Context closes over catalog/manager/permissions; REST/WS share the same builder. |
+| 9 -> 10 | `AppContext` + `buildApp`; 10 adds `fs` | Task 10 explicitly modifies context/app; AppContext interface extension is staged there. |
+| 10 -> 11/15 | `FsService`, `FilePreviewResponse`, `TreeResponse`, `DirsResponse` | REST client/file panel consume exact DTOs; raw URL uses `root`/`path`. |
+| 11 -> 12/13/14/15 | store/actions, `AppStoreState`, `ApiError`, `WsClient` | All UI tasks read from Zustand store; App wires the components; no duplicate store. |
+| 12 -> 13/14/15 | `App.tsx` sidebar/dialog/empty wiring | Each later task modifies App additively; no conflicting owner. |
+| 13 -> 14/15 | conversation layout/composer and App wiring | Pending cards/file panel are inserted in the existing App shell; no file conflict beyond App. |
+| 16 -> all | integration tests + README | Integration uses existing public interfaces; any fix is made in the owning service, not by weakening assertions. |
+
+Task self-consistency:
+- Task 1 test uses `buildApp(config)`; Task 9's staged rewrite updates it. Smoke block is explicit first gate.
+- Task 2 bypass test now expects cleared preference, matching Global Constraints/Task 6.
+- Tasks 3-5 tests assert the functions/signatures declared in their Produces blocks; no untestable prose requirement.
+- Task 6 external-first-prompt ruling records the session as web; handoff release reports idle for web, external only defensively.
+- Task 7 questions carry only `answers` (no unsupported `response` field); `permission_resolved` broadcast is required.
+- Task 8 create_session validates UUID/cwd/mode using shared constants and Node `fs.stat`; no new imports declared as incomplete.
+- Task 9 constants come from Task 1 (server) / Task 2 (shared); startup checks and shutdown are explicit.
+- Task 10 path safety tests cover traversal, junction, Windows case, 1 MB/binary/image/raw.
+- Task 11 font/vitest config root and `relativeTime(timestamp, now)` tests corrected; web scripts exact.
+- Task 12-15 props align with Task 11 store/types; notification hook has `onSelectSession`.
+- Task 16 scenarios cover the five Review Focus failures plus the manual gate.
+
+Rulings:
+- Ruling: use a client-generated UUID as `create_session.sessionId` and pass it to SDK `options.sessionId`; runtime still verifies the init session id. Spec's "capture from init" is satisfied by the post-init verification. Cost if SDK rejects preassigned ids: Task 1 smoke stops before Task 3 and the create-session contract must be revisited.
+- Ruling: `bypassPermissions` is refused when no runtime exists (manager error, UI disables); it is only applied to an active runtime or the new-session create call, and is never persisted. Cost if wrong: an idle session must send once before enabling bypass.
+- Ruling: an external session becomes web-managed on its first web prompt (`sendPrompt` calls `state.addWebSession`), matching spec "首次发消息后转为受管". Cost if wrong: source chip/restart behavior changes; release status ruled defensively.
+- Ruling: browser UI scope is stored in `localStorage`; server state.json keeps only web session IDs and per-session model/permission preferences. Spec's "少量 UI 偏好" is browser-scoped. Cost if wrong: scope is not shared across browsers.
+- Ruling: web Vitest config uses `root` = repo root and `web/src/**/*.test.ts(x)` so the plan's `web/src/...` filters and scripts work from the repo root. Cost if wrong: test path resolution; fixed before dispatch.
+- Ruling: Task 6's no-runtime bypass path emits `runtime_error` rather than silently persisting nothing; Task 13 disables the option, while NewSessionDialog still allows bypass at creation. Cost if wrong: extra UI guard only.
+
+Preflight verdict: no unresolved task/global conflict remains after the rulings above; proceed to Task 1.
+
+## Task progress
+
+- Setup: worktree created at `.claude/worktrees/claude-code-web-cockpit` on branch `worktree-claude-code-web-cockpit`; base `a69a018`; plan copied untracked. No package.json/tests exist, so baseline "tests" is not applicable until Task 1 scaffolds.
+- Task 1: implementer DONE (agent `a8485bda06d252137`, sonnet), commit `e509953`; report `task-1-report.md`. Smoke passed on default backend; init session_id matched. Task review package `review-a69a018..e509953.diff`; reviewer `ae360b9b41bd77e20` (sonnet) returned Spec ✅ / Task quality Approved, no Critical/Important.
+- Task 1: reviewer ⚠️ confirmed real gap — smoke used a one-shot string prompt, so the production `AsyncIterable<SDKUserMessage>` + full global options path is unexercised. Ruling: extend the Task 1 real smoke to streaming-input mode and production options, and assert the prompt UUID is visible in history (load-bearing for live/history dedupe). This is a plan Step 10 weakness overridden by Global Constraints/spec.
+- Task 1: reviewer ⚠️ Node version — environment is Node 24.21.0/npm 12.2.0; declared `>=22.12.0` satisfied. Ruling: no downgrade; final README states the supported floor and this session records the actual env. Not a functional gap.
+- Task 1: minor (deferred): wrap `getSessionInfo`/`getSessionMessages` in the smoke timeout; print preassigned vs init IDs; remove combined A+B fallback (keep A/B); add auth-token-only config test; package-lock uses npmmirror URLs with no `.npmrc`; fallback B ignores PATHEXT. Final review may triage.
+- Task 1: fix round 1/5 resumed implementer `a8485bda06d252137`; FIX_BASE `e509953`. Result: DONE, commit `77374d1`; streaming-input smoke passed on default backend, history user UUID matched, token-only test added. Scoped re-review package `review-e509953..77374d1.diff`; re-reviewer `aa9050c390cf6372b` (sonnet) dispatched. Waiting.
+- Task 1: re-review of 77374d1 dispatched (agent `a1a8a39db915329d6`, haiku); local check lint/typecheck/tests 4/4 pass.
+- Task 2: dispatched to implementer `acef4701031571507` (sonnet); BASE `77374d1`.
+- Task 1: fix round 1/5 re-review (haiku) returned ✅ fix verified / Approved; only Minor notes (abortController reuse harmless, token-only test aligned with brief, combined A+B fallback removal aligned). Task 1: complete (commits a69a018..77374d1 via e509953, review clean).
+- Task 2: implementer `acef4701031571507` DONE, commit `30d4b9c`; report `task-2-report.md` (5/5 focused, 9/9 suite, typecheck+lint pass). Review package `review-77374d1..30d4b9c.diff`; reviewer `a147318342dd938f3` (sonnet) dispatched. Waiting.
+- Task 2: reviewer `a147318342dd938f3` (sonnet) returned Spec ✅ / Approved; no Critical/Important; minors deferred (model '' edge, redundant guard, concurrent-save test). Task 2: complete (commits 77374d1..30d4b9c, review clean).
+- Task 3: dispatched to implementer `a7876d49be4925f2f` (sonnet); BASE `30d4b9c`.
+- Task 3: implementer `a7876d49be4925f2f` DONE, commit `ffefe4d`; report `task-3-report.md` (15/15 focused, 5 files/24 tests full, lint+typecheck pass). Review package generated; reviewer dispatched.
+- Task 3: review package `review-30d4b9c..ffefe4d.diff`; reviewer `aac96cfbd1a1f25e7` (sonnet) dispatched. Waiting.
+- Task 3: reviewer `aac96cfbd1a1f25e7` (sonnet) returned Spec ✅ / Approved; no Critical/Important; minors deferred (history sidechain filtering, fake typing widened, mixed-block ordering, small coverage gaps, malformed Edit fallback). Task 3: complete (commits 30d4b9c..ffefe4d, review clean).
+- Task 4: dispatched to implementer `a9841b19029d82089` (sonnet); BASE `ffefe4d`.
+- Task 4: implementer `a9841b19029d82089` DONE, commit `ca422b6`; report `task-4-report.md` (20/20 focused, 7 files/44 tests full, lint+typecheck pass). Review package generated.
+- Task 4: review package `review-ffefe4d..ca422b6.diff`; reviewer `a8404ca651d68fc53` (sonnet) dispatched. Waiting.
+- Task 4: reviewer `a8404ca651d68fc53` (sonnet) returned Spec ✅ / Approved; no Critical/Important; minors deferred (broad catch in history, case-sensitive project keys, allowedRoots separator normalization, per-id getSessionInfo swallow, coverage gaps, unused now dep). Task 4: complete (commits ffefe4d..ca422b6, review clean).
+- Task 5: dispatched to implementer `a54b7cedc1785665d` (sonnet); BASE `ca422b6`.
+- Task 5: implementer `a54b7cedc1785665d` DONE, commit `0d9e7e6`; report `task-5-report.md` (25/25 focused, 69/69 full, lint+typecheck pass). Review package generated.
+- Task 5: review package `review-ca422b6..0d9e7e6.diff`; reviewer `aa01ee5ebaee65800` (sonnet) dispatched. Waiting.
+- Task 5: reviewer `aa01ee5ebaee65800` (sonnet) returned Spec ✅ / Approved; no Critical/Important; minors deferred (interrupt-order assertion, post-error sendPrompt emission, suppressNextResult residual, retryable flags, release queue test, synthetic id collision, swallowed callback errors). Task 5: complete (commits ca422b6..0d9e7e6, review clean).
+- Task 6: dispatched to implementer `aeac33365b16f24e1` (sonnet); BASE `0d9e7e6`.
+- Task 6: implementer `aeac33365b16f24e1` DONE, commit `250cbb2`; report `task-6-report.md` (19/19 focused, 88/88 full, lint+typecheck pass). Review package generated.
+- Task 6: review package `review-0d9e7e6..250cbb2.diff`; reviewer `ae95ce806de7792dc` (sonnet) dispatched. Waiting.
+- Task 6: reviewer `ae95ce806de7792dc` (sonnet) returned Spec ✅ / Approved; no Critical/Important; minors deferred (swallowed release rejection, duplicated inactive-state builder, unused lastReleasedAt, interrupt/unref test coverage). Task 6: complete (commits 0d9e7e6..250cbb2, review clean).
+- Task 7: dispatched to implementer `a16651dd73200aba0` (sonnet); BASE `250cbb2`.
+- Task 7: implementer `a16651dd73200aba0` DONE, commit `94d08ba`; report `task-7-report.md` (17/17 focused, 105/105 full, lint+typecheck pass). Review package generated.
+- Task 7: review package `review-250cbb2..94d08ba.diff`; reviewer `a925b742b420b708c` (sonnet) dispatched. Waiting.
+- Task 7: reviewer `a925b742b420b708c` (sonnet) returned Spec ✅ / Approved; no Critical/Important; minors deferred (abort-listener test observability, 25ms no-client timer, swallowed emit errors, leaked test promise, map key delimiter). Task 7: complete (commits 250cbb2..94d08ba, review clean).
+- Task 8: dispatched to implementer `a6329dbb2e6ae2659` (sonnet); BASE `94d08ba`.
+
+## Resume state (saved on user request, 2026-12-14)
+
+- Progress: Tasks 1–7 complete and reviewed clean. HEAD = `94d08ba` (`feat: 权限与提问代理`). On this HEAD: full `npm test` 105/105, `npm run lint` and `npm run typecheck` pass.
+- Task 8 (bootstrap.ts + ws-hub.ts): implementer `a6329dbb2e6ae2659` was stopped by the user before finishing; NO Task 8 files were created or committed (git status clean except untracked `docs/superpowers/plans/`). On resume: dispatch a fresh Task 8 implementer with BASE `94d08ba` using `.superpowers/sdd/2026-12-14-claude-code-web-cockpit/task-8-brief.md`.
+- Worktree: `C:/Users/kouqiang/Documents/GitHub/less-claude-web/.claude/worktrees/claude-code-web-cockpit`, branch `worktree-claude-code-web-cockpit`, base `a69a018`.
+- Briefs already generated: task-1 through task-13 (in this workspace). Tasks 14–16 briefs need `task-brief` script runs.
+- Plan copy in worktree (`docs/superpowers/plans/2026-12-14-claude-code-web-cockpit.md`) is intentionally untracked; do not commit it.
+- Next action: Task 8 dispatch → review → fix loop if needed, then Tasks 9–16 per ledger pattern, final whole-branch review, merge gate (`npm run lint && npm run typecheck && npm test && npm run build`) and Task 16 manual checklist.

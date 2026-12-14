@@ -1,0 +1,1515 @@
+# Review package: 30d4b9c..HEAD
+
+## Commits
+commit ffefe4d17a29ef2ab0a4b22fafe2ebc30734b89e51758eaf3fa498e0e55435d4
+Author: kouqiang <505347863@qq.com>
+Date:   Mon Dec 14 22:39:22 2026 +0800
+
+    feat: 封装 SDK 适配层与消息归一化
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+## Files changed
+ server/sdk/adapter.ts        | 145 ++++++++++++++
+ server/sdk/mapping.ts        | 362 ++++++++++++++++++++++++++++++++++
+ tests/helpers/fake-sdk.ts    | 159 +++++++++++++++
+ tests/server/adapter.test.ts | 346 +++++++++++++++++++++++++++++++++
+ tests/server/mapping.test.ts | 453 +++++++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 1465 insertions(+)
+
+## Diff
+diff --git a/server/sdk/adapter.ts b/server/sdk/adapter.ts
+new file mode 100644
+index 0000000..9b96800
+--- /dev/null
++++ b/server/sdk/adapter.ts
+@@ -0,0 +1,145 @@
++import {
++  getSessionInfo as sdkGetSessionInfo,
++  getSessionMessages as sdkGetSessionMessages,
++  listSessions as sdkListSessions,
++  query as sdkQuery,
++  type CanUseTool,
++  type Options,
++  type PermissionResult,
++  type PermissionUpdate,
++  type Query,
++  type SDKMessage,
++  type SDKSessionInfo,
++  type SDKUserMessage,
++  type SessionMessage,
++} from '@anthropic-ai/claude-agent-sdk';
++import type { PermissionMode } from '../../shared/types';
++
++export interface CanUseToolAsk {
++  requestId: string;
++  toolUseID: string;
++  signal: AbortSignal;
++  suggestions?: PermissionUpdate[];
++  blockedPath?: string;
++  decisionReason?: string;
++  title?: string;
++  displayName?: string;
++  description?: string;
++  defaultToNo?: boolean;
++}
++
++export type CanUseToolHandler = (
++  toolName: string,
++  input: Record<string, unknown>,
++  ask: CanUseToolAsk,
++) => Promise<PermissionResult | null>;
++
++export interface RuntimeQueryOptions {
++  cwd: string;
++  resume?: string;
++  sessionId?: string;
++  model?: string;
++  permissionMode: PermissionMode;
++  canUseTool: CanUseToolHandler;
++  abortController: AbortController;
++}
++
++export interface RuntimeQueryInput {
++  prompt: AsyncIterable<SDKUserMessage>;
++  options: RuntimeQueryOptions;
++}
++
++export interface RuntimeQueryHandle extends AsyncIterable<SDKMessage> {
++  interrupt(): Promise<unknown>;
++  setModel(model?: string): Promise<void>;
++  setPermissionMode(mode: PermissionMode): Promise<{ mode?: PermissionMode } | undefined>;
++}
++
++export interface SdkAdapter {
++  startQuery(input: RuntimeQueryInput): RuntimeQueryHandle;
++  listSessions(opts?: { includeProgrammatic?: boolean }): Promise<SDKSessionInfo[]>;
++  getSessionInfo(sessionId: string): Promise<SDKSessionInfo | undefined>;
++  getSessionMessages(
++    sessionId: string,
++    opts?: { limit?: number; offset?: number },
++  ): Promise<SessionMessage[]>;
++}
++
++export interface SdkBindings {
++  query?: typeof sdkQuery;
++  listSessions?: typeof sdkListSessions;
++  getSessionInfo?: typeof sdkGetSessionInfo;
++  getSessionMessages?: typeof sdkGetSessionMessages;
++}
++
++function wrapCanUseTool(handler: CanUseToolHandler): CanUseTool {
++  return async (toolName, input, sdkOptions) => {
++    const ask: CanUseToolAsk = {
++      requestId: sdkOptions.requestId,
++      toolUseID: sdkOptions.toolUseID,
++      signal: sdkOptions.signal,
++      ...(sdkOptions.suggestions !== undefined ? { suggestions: sdkOptions.suggestions } : {}),
++      ...(sdkOptions.blockedPath !== undefined ? { blockedPath: sdkOptions.blockedPath } : {}),
++      ...(sdkOptions.decisionReason !== undefined
++        ? { decisionReason: sdkOptions.decisionReason }
++        : {}),
++      ...(sdkOptions.title !== undefined ? { title: sdkOptions.title } : {}),
++      ...(sdkOptions.displayName !== undefined ? { displayName: sdkOptions.displayName } : {}),
++      ...(sdkOptions.description !== undefined ? { description: sdkOptions.description } : {}),
++      ...(sdkOptions.defaultToNo !== undefined ? { defaultToNo: sdkOptions.defaultToNo } : {}),
++    };
++    return handler(toolName, input, ask);
++  };
++}
++
++function buildQueryOptions(opts: RuntimeQueryOptions): Options {
++  const options: Options = {
++    cwd: opts.cwd,
++    permissionMode: opts.permissionMode,
++    includePartialMessages: true,
++    systemPrompt: { type: 'preset', preset: 'claude_code' },
++    canUseTool: wrapCanUseTool(opts.canUseTool),
++    abortController: opts.abortController,
++    allowDangerouslySkipPermissions: true,
++  };
++  if (opts.resume !== undefined) {
++    options.resume = opts.resume;
++  }
++  if (opts.sessionId !== undefined) {
++    options.sessionId = opts.sessionId;
++  }
++  if (opts.model !== undefined) {
++    options.model = opts.model;
++  }
++  // settingSources intentionally omitted: inherit user settings/proxy auth.
++  return options;
++}
++
++export function createSdkAdapter(bindings: SdkBindings = {}): SdkAdapter {
++  const queryFn = bindings.query ?? sdkQuery;
++  const listSessionsFn = bindings.listSessions ?? sdkListSessions;
++  const getSessionInfoFn = bindings.getSessionInfo ?? sdkGetSessionInfo;
++  const getSessionMessagesFn = bindings.getSessionMessages ?? sdkGetSessionMessages;
++
++  return {
++    startQuery(input: RuntimeQueryInput): RuntimeQueryHandle {
++      const queryResult: Query = queryFn({
++        prompt: input.prompt,
++        options: buildQueryOptions(input.options),
++      });
++      return queryResult;
++    },
++    listSessions(opts?: { includeProgrammatic?: boolean }): Promise<SDKSessionInfo[]> {
++      return listSessionsFn(opts);
++    },
++    getSessionInfo(sessionId: string): Promise<SDKSessionInfo | undefined> {
++      return getSessionInfoFn(sessionId);
++    },
++    getSessionMessages(
++      sessionId: string,
++      opts?: { limit?: number; offset?: number },
++    ): Promise<SessionMessage[]> {
++      return getSessionMessagesFn(sessionId, opts);
++    },
++  };
++}
+diff --git a/server/sdk/mapping.ts b/server/sdk/mapping.ts
+new file mode 100644
+index 0000000..846434b
+--- /dev/null
++++ b/server/sdk/mapping.ts
+@@ -0,0 +1,362 @@
++import type {
++  SDKAssistantMessage,
++  SDKPartialAssistantMessage,
++  SDKResultMessage,
++  SDKUserMessage,
++  SessionMessage,
++} from '@anthropic-ai/claude-agent-sdk';
++import type {
++  AskQuestion,
++  AskQuestionOption,
++  AssistantBlock,
++  AssistantItem,
++  ChatItem,
++  ToolCallDetail,
++  ToolResultItem,
++  TurnResultItem,
++} from '../../shared/types';
++import { TOOL_RESULT_PREVIEW_CHARS, WRITE_PREVIEW_CHARS } from '../config';
++
++type UnknownRecord = Record<string, unknown>;
++type StreamDelta = { blockIndex: number; blockType: 'text' | 'thinking'; text: string };
++
++const KNOWN_RESULT_SUBTYPES: ReadonlySet<string> = new Set([
++  'success',
++  'error_during_execution',
++  'error_max_turns',
++  'error_max_budget_usd',
++  'error_max_structured_output_retries',
++  'interrupted',
++]);
++
++function isRecord(value: unknown): value is UnknownRecord {
++  return typeof value === 'object' && value !== null && !Array.isArray(value);
++}
++
++function asRecord(value: unknown): UnknownRecord {
++  return isRecord(value) ? value : {};
++}
++
++function optionalString(record: UnknownRecord, key: string): string | undefined {
++  const value = record[key];
++  return typeof value === 'string' ? value : undefined;
++}
++
++function mapAssistantBlocks(content: unknown): AssistantBlock[] {
++  if (!Array.isArray(content)) {
++    return [];
++  }
++  const blocks: AssistantBlock[] = [];
++  for (const raw of content) {
++    if (!isRecord(raw)) {
++      continue;
++    }
++    if (raw.type === 'text' && typeof raw.text === 'string') {
++      blocks.push({ type: 'text', text: raw.text });
++    } else if (raw.type === 'thinking' && typeof raw.thinking === 'string') {
++      blocks.push({ type: 'thinking', text: raw.thinking });
++    } else if (raw.type === 'tool_use' && typeof raw.id === 'string' && typeof raw.name === 'string') {
++      blocks.push({
++        type: 'tool_use',
++        toolUseId: raw.id,
++        name: raw.name,
++        input: isRecord(raw.input) ? raw.input : {},
++      });
++    }
++  }
++  return blocks;
++}
++
++function toolResultContentToText(content: unknown): string {
++  if (typeof content === 'string') {
++    return content;
++  }
++  if (!Array.isArray(content)) {
++    return '';
++  }
++  const parts: string[] = [];
++  for (const raw of content) {
++    if (!isRecord(raw)) {
++      continue;
++    }
++    if (raw.type === 'text' && typeof raw.text === 'string') {
++      parts.push(raw.text);
++    } else if (raw.type === 'image') {
++      parts.push('[图片]');
++    }
++  }
++  return parts.join('\n');
++}
++
++function toolResultItemFromBlock(block: UnknownRecord): ToolResultItem | null {
++  if (block.type !== 'tool_result' || typeof block.tool_use_id !== 'string') {
++    return null;
++  }
++  const text = toolResultContentToText(block.content);
++  const truncated = text.length > TOOL_RESULT_PREVIEW_CHARS;
++  return {
++    kind: 'tool_result',
++    id: `tool_result:${block.tool_use_id}`,
++    toolUseId: block.tool_use_id,
++    content: truncated ? text.slice(0, TOOL_RESULT_PREVIEW_CHARS) : text,
++    isError: block.is_error === true,
++    truncated,
++  };
++}
++
++function appendUserHistoryMessage(msg: SessionMessage, out: ChatItem[]): void {
++  const message = asRecord((msg as { message?: unknown }).message);
++  const content = message.content;
++  const id = typeof msg.uuid === 'string' ? msg.uuid : '';
++  if (typeof content === 'string') {
++    if (content.length > 0) {
++      out.push({ kind: 'user', id, text: content });
++    }
++    return;
++  }
++  if (!Array.isArray(content)) {
++    return;
++  }
++  const textParts: string[] = [];
++  const toolResults: ToolResultItem[] = [];
++  for (const raw of content) {
++    if (!isRecord(raw)) {
++      continue;
++    }
++    if (raw.type === 'text' && typeof raw.text === 'string') {
++      textParts.push(raw.text);
++    } else if (raw.type === 'image') {
++      textParts.push('[图片]');
++    } else if (raw.type === 'tool_result') {
++      const item = toolResultItemFromBlock(raw);
++      if (item !== null) {
++        toolResults.push(item);
++      }
++    }
++  }
++  if (textParts.length > 0) {
++    const text = textParts.join('\n');
++    if (text.length > 0) {
++      out.push({ kind: 'user', id, text });
++    }
++  }
++  out.push(...toolResults);
++}
++
++function appendAssistantHistoryMessage(msg: SessionMessage, out: ChatItem[]): void {
++  const message = asRecord((msg as { message?: unknown }).message);
++  const blocks = mapAssistantBlocks(message.content);
++  if (blocks.length === 0) {
++    return;
++  }
++  const id = typeof msg.uuid === 'string' ? msg.uuid : '';
++  out.push({ kind: 'assistant', id, blocks });
++}
++
++export function normalizeAssistantMessage(msg: SDKAssistantMessage): AssistantItem {
++  const message = asRecord((msg as { message?: unknown }).message);
++  const item: AssistantItem = {
++    kind: 'assistant',
++    id: typeof msg.uuid === 'string' ? msg.uuid : '',
++    blocks: mapAssistantBlocks(message.content),
++  };
++  const timestamp = optionalString(asRecord(msg), 'timestamp');
++  if (timestamp !== undefined) {
++    item.timestamp = timestamp;
++  }
++  return item;
++}
++
++export function normalizeHistoryMessages(messages: SessionMessage[]): ChatItem[] {
++  const items: ChatItem[] = [];
++  for (const msg of messages) {
++    if (!isRecord(msg)) {
++      continue;
++    }
++    // Subagent messages belong to a sidechain, never the main thread transcript.
++    if (msg.parent_tool_use_id !== null && msg.parent_tool_use_id !== undefined) {
++      continue;
++    }
++    if (msg.type === 'user') {
++      appendUserHistoryMessage(msg, items);
++    } else if (msg.type === 'assistant') {
++      appendAssistantHistoryMessage(msg, items);
++    }
++  }
++  return items;
++}
++
++export function normalizeToolResults(msg: SDKUserMessage): ToolResultItem[] {
++  const message = asRecord((msg as { message?: unknown }).message);
++  const content = message.content;
++  if (!Array.isArray(content)) {
++    return [];
++  }
++  const items: ToolResultItem[] = [];
++  for (const raw of content) {
++    if (!isRecord(raw)) {
++      continue;
++    }
++    const item = toolResultItemFromBlock(raw);
++    if (item !== null) {
++      items.push(item);
++    }
++  }
++  return items;
++}
++
++export function mapStreamEvent(
++  partial: SDKPartialAssistantMessage,
++  currentMessageId: string | undefined,
++): { messageId: string | null; deltas: StreamDelta[] } {
++  const fallbackMessageId = currentMessageId ?? null;
++  const event = asRecord(asRecord(partial).event);
++  if (event.type === 'message_start') {
++    const message = asRecord(event.message);
++    const messageId =
++      typeof message.id === 'string' && message.id.length > 0 ? message.id : fallbackMessageId;
++    return { messageId, deltas: [] };
++  }
++  if (event.type === 'content_block_delta') {
++    const blockIndex = typeof event.index === 'number' ? event.index : 0;
++    const delta = asRecord(event.delta);
++    const deltas: StreamDelta[] = [];
++    if (delta.type === 'text_delta' && typeof delta.text === 'string') {
++      deltas.push({ blockIndex, blockType: 'text', text: delta.text });
++    } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
++      deltas.push({ blockIndex, blockType: 'thinking', text: delta.thinking });
++    }
++    return { messageId: fallbackMessageId, deltas };
++  }
++  return { messageId: fallbackMessageId, deltas: [] };
++}
++
++function filePathFromInput(input: UnknownRecord): string | undefined {
++  return optionalString(input, 'file_path') ?? optionalString(input, 'path');
++}
++
++export function deriveToolCallDetail(toolName: string, input: Record<string, unknown>): ToolCallDetail {
++  const record: UnknownRecord = isRecord(input) ? input : {};
++  if (toolName === 'Bash') {
++    const command = optionalString(record, 'command');
++    if (command !== undefined) {
++      const description = optionalString(record, 'description');
++      return description !== undefined
++        ? { kind: 'bash', command, description }
++        : { kind: 'bash', command };
++    }
++  }
++  if (toolName === 'Edit') {
++    const filePath = filePathFromInput(record);
++    if (filePath !== undefined) {
++      return {
++        kind: 'edit',
++        filePath,
++        oldText: optionalString(record, 'old_string') ?? '',
++        newText: optionalString(record, 'new_string') ?? '',
++      };
++    }
++  }
++  if (toolName === 'Write') {
++    const filePath = filePathFromInput(record);
++    const content = optionalString(record, 'content');
++    if (filePath !== undefined && content !== undefined) {
++      return {
++        kind: 'write',
++        filePath,
++        contentPreview: content.slice(0, WRITE_PREVIEW_CHARS),
++        truncated: content.length > WRITE_PREVIEW_CHARS,
++      };
++    }
++  }
++  if (toolName === 'Read') {
++    const filePath = filePathFromInput(record);
++    if (filePath !== undefined) {
++      return { kind: 'read', filePath };
++    }
++  }
++  if (toolName === 'ExitPlanMode') {
++    const plan = optionalString(record, 'plan');
++    if (plan !== undefined) {
++      return { kind: 'plan', plan };
++    }
++  }
++  return { kind: 'generic', summary: toolName, input: record };
++}
++
++export function parseAskUserQuestionInput(input: Record<string, unknown>): AskQuestion[] | null {
++  const record: UnknownRecord = isRecord(input) ? input : {};
++  const rawQuestions = record.questions;
++  if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
++    return null;
++  }
++  const questions: AskQuestion[] = [];
++  for (const rawQuestion of rawQuestions.slice(0, 4)) {
++    if (!isRecord(rawQuestion)) {
++      return null;
++    }
++    const question = rawQuestion.question;
++    const rawOptions = rawQuestion.options;
++    if (typeof question !== 'string' || question.length === 0) {
++      return null;
++    }
++    if (!Array.isArray(rawOptions) || rawOptions.length === 0) {
++      return null;
++    }
++    const options: AskQuestionOption[] = [];
++    for (const rawOption of rawOptions) {
++      if (!isRecord(rawOption)) {
++        return null;
++      }
++      const label = rawOption.label;
++      if (typeof label !== 'string' || label.length === 0) {
++        return null;
++      }
++      const option: AskQuestionOption = {
++        label,
++        description: optionalString(rawOption, 'description') ?? '',
++      };
++      const preview = optionalString(rawOption, 'preview');
++      if (preview !== undefined) {
++        option.preview = preview;
++      }
++      options.push(option);
++    }
++    questions.push({
++      question,
++      header: optionalString(rawQuestion, 'header') ?? '',
++      options,
++      multiSelect: rawQuestion.multiSelect === true,
++    });
++  }
++  return questions.length > 0 ? questions : null;
++}
++
++export function normalizeTurnResult(msg: SDKResultMessage, interrupted: boolean): TurnResultItem {
++  const record = asRecord(msg);
++  const rawSubtype = record.subtype;
++  let subtype: TurnResultItem['subtype'];
++  if (interrupted) {
++    subtype = 'interrupted';
++  } else if (
++    typeof rawSubtype === 'string' &&
++    rawSubtype !== 'interrupted' &&
++    KNOWN_RESULT_SUBTYPES.has(rawSubtype)
++  ) {
++    subtype = rawSubtype as TurnResultItem['subtype'];
++  } else {
++    subtype = 'error_during_execution';
++  }
++  const item: TurnResultItem = {
++    kind: 'turn_result',
++    id: typeof record.uuid === 'string' ? record.uuid : '',
++    subtype,
++    durationMs: typeof record.duration_ms === 'number' ? record.duration_ms : 0,
++    costUsd: typeof record.total_cost_usd === 'number' ? record.total_cost_usd : 0,
++    numTurns: typeof record.num_turns === 'number' ? record.num_turns : 0,
++  };
++  if (Array.isArray(record.errors)) {
++    item.errors = record.errors.filter((value): value is string => typeof value === 'string');
++  }
++  return item;
++}
+diff --git a/tests/helpers/fake-sdk.ts b/tests/helpers/fake-sdk.ts
+new file mode 100644
+index 0000000..675db6f
+--- /dev/null
++++ b/tests/helpers/fake-sdk.ts
+@@ -0,0 +1,159 @@
++import type {
++  PermissionResult,
++  SDKMessage,
++  SDKSessionInfo,
++  SDKUserMessage,
++  SessionMessage,
++} from '@anthropic-ai/claude-agent-sdk';
++import type { PermissionMode } from '../../shared/types';
++import type {
++  CanUseToolAsk,
++  RuntimeQueryHandle,
++  RuntimeQueryInput,
++  SdkAdapter,
++} from '../../server/sdk/adapter';
++
++export class FakeQueryHandle implements RuntimeQueryHandle {
++  readonly receivedPrompts: SDKUserMessage[] = [];
++  private readonly input: RuntimeQueryInput;
++  private readonly queue: SDKMessage[] = [];
++  private readonly waiters: Array<() => void> = [];
++  private ended = false;
++  private promptClosed = false;
++
++  constructor(input: RuntimeQueryInput) {
++    this.input = input;
++    void this.consumePrompt();
++  }
++
++  private async consumePrompt(): Promise<void> {
++    try {
++      for await (const prompt of this.input.prompt) {
++        this.receivedPrompts.push(prompt);
++      }
++    } catch {
++      // Treat a failing prompt stream as closed.
++    } finally {
++      this.promptClosed = true;
++      this.checkAutoEnd();
++    }
++  }
++
++  pushMessage(msg: SDKMessage): void {
++    if (this.ended) {
++      return;
++    }
++    this.queue.push(msg);
++    this.notify();
++  }
++
++  finish(): void {
++    this.ended = true;
++    this.queue.length = 0;
++    this.notify();
++  }
++
++  private checkAutoEnd(): void {
++    if (this.promptClosed && this.queue.length === 0) {
++      this.ended = true;
++      this.notify();
++    }
++  }
++
++  private notify(): void {
++    const waiters = this.waiters.splice(0);
++    for (const resolve of waiters) {
++      resolve();
++    }
++  }
++
++  async *[Symbol.asyncIterator](): AsyncGenerator<SDKMessage, void> {
++    for (;;) {
++      if (this.ended) {
++        return;
++      }
++      if (this.queue.length > 0) {
++        const msg = this.queue.shift();
++        if (msg === undefined) {
++          continue;
++        }
++        const shouldEnd = this.promptClosed && this.queue.length === 0;
++        if (shouldEnd) {
++          this.ended = true;
++        }
++        yield msg;
++        if (shouldEnd) {
++          return;
++        }
++        continue;
++      }
++      if (this.promptClosed) {
++        this.ended = true;
++        return;
++      }
++      await new Promise<void>((resolve) => {
++        this.waiters.push(resolve);
++      });
++    }
++  }
++
++  async requestPermission(
++    toolName: string,
++    input: Record<string, unknown>,
++    ask: CanUseToolAsk,
++  ): Promise<PermissionResult | null> {
++    return this.input.options.canUseTool(toolName, input, ask);
++  }
++
++  async interrupt(): Promise<void> {
++    return;
++  }
++
++  async setModel(model?: string): Promise<void> {
++    void model;
++  }
++
++  async setPermissionMode(mode: PermissionMode): Promise<{ mode?: PermissionMode }> {
++    return { mode };
++  }
++}
++
++export class FakeSdkAdapter implements SdkAdapter {
++  sessions: Array<SDKSessionInfo & { programmatic?: boolean }> = [];
++  messages: Record<string, SessionMessage[]> = {};
++  readonly queries: FakeQueryHandle[] = [];
++
++  startQuery(input: RuntimeQueryInput): RuntimeQueryHandle {
++    const handle = new FakeQueryHandle(input);
++    this.queries.push(handle);
++    return handle;
++  }
++
++  async listSessions(opts?: { includeProgrammatic?: boolean }): Promise<SDKSessionInfo[]> {
++    if (opts?.includeProgrammatic === false) {
++      return this.sessions.filter((session) => !isProgrammaticSession(session));
++    }
++    return [...this.sessions];
++  }
++
++  async getSessionInfo(sessionId: string): Promise<SDKSessionInfo | undefined> {
++    return this.sessions.find((session) => session.sessionId === sessionId);
++  }
++
++  async getSessionMessages(
++    sessionId: string,
++    opts?: { limit?: number; offset?: number },
++  ): Promise<SessionMessage[]> {
++    const all = this.messages[sessionId] ?? [];
++    const offset = opts?.offset !== undefined ? Math.max(0, opts.offset) : 0;
++    if (opts?.limit !== undefined) {
++      const limit = Math.max(0, opts.limit);
++      return all.slice(offset, offset + limit);
++    }
++    return all.slice(offset);
++  }
++}
++
++function isProgrammaticSession(session: SDKSessionInfo): boolean {
++  return (session as SDKSessionInfo & { programmatic?: boolean }).programmatic === true;
++}
+diff --git a/tests/server/adapter.test.ts b/tests/server/adapter.test.ts
+new file mode 100644
+index 0000000..13f7758
+--- /dev/null
++++ b/tests/server/adapter.test.ts
+@@ -0,0 +1,346 @@
++import { describe, expect, it, vi } from 'vitest';
++import type {
++  Options,
++  PermissionResult,
++  PermissionUpdate,
++  Query,
++  SDKMessage,
++  SDKSessionInfo,
++  SDKUserMessage,
++  SessionMessage,
++} from '@anthropic-ai/claude-agent-sdk';
++import {
++  createSdkAdapter,
++  type CanUseToolAsk,
++  type CanUseToolHandler,
++  type RuntimeQueryInput,
++} from '../../server/sdk/adapter';
++import { FakeSdkAdapter } from '../helpers/fake-sdk';
++
++type QueryParams = { prompt: string | AsyncIterable<SDKUserMessage>; options?: Options };
++
++function createFakeQuery(captured: QueryParams[]): (params: QueryParams) => Query {
++  return (params: QueryParams): Query => {
++    captured.push(params);
++    async function* empty(): AsyncGenerator<SDKMessage, void> {
++      // The adapter test only inspects the forwarded options and canUseTool wrapper.
++    }
++    const generator = empty();
++    const fake = {
++      [Symbol.asyncIterator]: () => generator[Symbol.asyncIterator](),
++      next: generator.next.bind(generator),
++      return: generator.return.bind(generator),
++      throw: generator.throw.bind(generator),
++      interrupt: vi.fn(async () => undefined),
++      setModel: vi.fn(async () => undefined),
++      setPermissionMode: vi.fn(async () => ({ mode: 'default' as const })),
++      close: vi.fn(),
++    };
++    return fake as unknown as Query;
++  };
++}
++
++function createPromptQueue(): {
++  push(msg: SDKUserMessage): void;
++  close(): void;
++  iterate(): AsyncGenerator<SDKUserMessage, void>;
++} {
++  const items: SDKUserMessage[] = [];
++  let closed = false;
++  let wake: (() => void) | null = null;
++  const notify = (): void => {
++    const resolve = wake;
++    wake = null;
++    resolve?.();
++  };
++  return {
++    push(msg) {
++      items.push(msg);
++      notify();
++    },
++    close() {
++      closed = true;
++      notify();
++    },
++    async *iterate() {
++      for (;;) {
++        if (items.length > 0) {
++          yield items.shift() as SDKUserMessage;
++          continue;
++        }
++        if (closed) {
++          return;
++        }
++        await new Promise<void>((resolve) => {
++          wake = resolve;
++        });
++      }
++    },
++  };
++}
++
++async function waitUntil(predicate: () => boolean): Promise<void> {
++  for (let i = 0; i < 100; i += 1) {
++    if (predicate()) {
++      return;
++    }
++    await new Promise<void>((resolve) => setImmediate(resolve));
++  }
++  throw new Error('waitUntil timed out');
++}
++
++function userPrompt(): SDKUserMessage {
++  return {
++    type: 'user',
++    uuid: '11111111-1111-4111-8111-111111111111',
++    message: { role: 'user', content: 'hello' },
++    parent_tool_use_id: null,
++  } as unknown as SDKUserMessage;
++}
++
++describe('createSdkAdapter', () => {
++  it('maps runtime query options to production SDK options', () => {
++    const captured: QueryParams[] = [];
++    const adapter = createSdkAdapter({
++      query: createFakeQuery(captured),
++      listSessions: async () => [],
++      getSessionInfo: async () => undefined,
++      getSessionMessages: async () => [],
++    });
++    const abortController = new AbortController();
++    const handler = vi.fn<CanUseToolHandler>(async () => ({ behavior: 'allow' }));
++    async function* promptIterable(): AsyncGenerator<SDKUserMessage> {
++      yield userPrompt();
++    }
++    const prompt = promptIterable();
++
++    const handle = adapter.startQuery({
++      prompt,
++      options: {
++        cwd: 'C:/repo/project',
++        resume: 'resume-session-id',
++        sessionId: 'preassigned-session-id',
++        model: 'opus',
++        permissionMode: 'plan',
++        canUseTool: handler,
++        abortController,
++      },
++    });
++
++    expect(handle[Symbol.asyncIterator]).toBeTypeOf('function');
++    expect(captured).toHaveLength(1);
++    const params = captured[0] as QueryParams;
++    expect(params.prompt).toBe(prompt);
++    const options = params.options as Options;
++    expect(options.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code' });
++    expect(options.includePartialMessages).toBe(true);
++    expect(options.cwd).toBe('C:/repo/project');
++    expect(options.resume).toBe('resume-session-id');
++    expect(options.sessionId).toBe('preassigned-session-id');
++    expect(options.model).toBe('opus');
++    expect(options.permissionMode).toBe('plan');
++    expect(options.abortController).toBe(abortController);
++    expect(options.allowDangerouslySkipPermissions).toBe(true);
++    expect(options.settingSources).toBeUndefined();
++    expect(options && 'settingSources' in options).toBe(false);
++  });
++
++  it('wraps canUseTool: forwards ask fields and input, and returns the handler result', async () => {
++    const captured: QueryParams[] = [];
++    const adapter = createSdkAdapter({ query: createFakeQuery(captured) });
++    const abortController = new AbortController();
++    const expected: PermissionResult = { behavior: 'allow', updatedInput: { approved: true } };
++    const handler = vi.fn<CanUseToolHandler>(async () => expected);
++    async function* promptIterable(): AsyncGenerator<SDKUserMessage> {
++      yield userPrompt();
++    }
++
++    adapter.startQuery({
++      prompt: promptIterable(),
++      options: {
++        cwd: 'C:/repo/project',
++        permissionMode: 'default',
++        canUseTool: handler,
++        abortController,
++      },
++    });
++
++    const options = (captured[0] as QueryParams).options as Options;
++    const canUseTool = options.canUseTool;
++    expect(canUseTool).toBeTypeOf('function');
++    if (!canUseTool) {
++      return;
++    }
++    const signal = new AbortController().signal;
++    const suggestions: PermissionUpdate[] = [
++      { type: 'addRules', rules: [{ toolName: 'Bash' }], behavior: 'allow', destination: 'session' },
++    ];
++    const wrappedResult = await canUseTool('Bash', { command: 'npm test' }, {
++      signal,
++      suggestions,
++      blockedPath: 'C:/secret',
++      decisionReason: 'needs approval',
++      title: '运行 npm test？',
++      displayName: '运行命令',
++      description: '执行测试套件',
++      defaultToNo: true,
++      requestId: 'req-1',
++      toolUseID: 'tool-1',
++    });
++
++    expect(wrappedResult).toBe(expected);
++    expect(handler).toHaveBeenCalledTimes(1);
++    const call = handler.mock.calls[0];
++    expect(call?.[0]).toBe('Bash');
++    expect(call?.[1]).toEqual({ command: 'npm test' });
++    expect(call?.[2]).toMatchObject({
++      requestId: 'req-1',
++      toolUseID: 'tool-1',
++      signal,
++      suggestions,
++      blockedPath: 'C:/secret',
++      decisionReason: 'needs approval',
++      title: '运行 npm test？',
++      displayName: '运行命令',
++      description: '执行测试套件',
++      defaultToNo: true,
++    });
++  });
++});
++
++describe('FakeSdkAdapter', () => {
++  it('delegates list/info/messages to seeded values with programmatic filtering and paging', async () => {
++    const sdk = new FakeSdkAdapter();
++    const external: SDKSessionInfo = {
++      sessionId: 'ext1',
++      summary: 'External session',
++      lastModified: 100,
++      cwd: 'C:/proj',
++    };
++    const internal = {
++      sessionId: 'int1',
++      summary: 'Internal session',
++      lastModified: 200,
++      programmatic: true,
++    };
++    sdk.sessions = [external, internal];
++    const history = [
++      {
++        type: 'user',
++        uuid: 'u1',
++        session_id: 'ext1',
++        parent_tool_use_id: null,
++        parent_agent_id: null,
++        message: { role: 'user', content: [{ type: 'text', text: 'one' }] },
++      },
++      {
++        type: 'assistant',
++        uuid: 'a1',
++        session_id: 'ext1',
++        parent_tool_use_id: null,
++        parent_agent_id: null,
++        message: { role: 'assistant', content: [{ type: 'text', text: 'two' }] },
++      },
++    ] as unknown as SessionMessage[];
++    sdk.messages = { ext1: history };
++
++    expect(await sdk.listSessions()).toEqual([external, internal]);
++    expect(await sdk.listSessions({ includeProgrammatic: true })).toEqual([external, internal]);
++    expect(await sdk.listSessions({ includeProgrammatic: false })).toEqual([external]);
++    expect(await sdk.getSessionInfo('ext1')).toEqual(external);
++    expect(await sdk.getSessionInfo('int1')).toEqual(internal);
++    expect(await sdk.getSessionInfo('missing')).toBeUndefined();
++    expect(await sdk.getSessionMessages('ext1')).toEqual(history);
++    expect(await sdk.getSessionMessages('ext1', { offset: 1, limit: 1 })).toEqual([history[1]]);
++    expect(await sdk.getSessionMessages('ext1', { limit: 1 })).toEqual([history[0]]);
++    expect(await sdk.getSessionMessages('ext1', { offset: 5 })).toEqual([]);
++    expect(await sdk.getSessionMessages('missing')).toEqual([]);
++  });
++
++  it('records consumed prompts, invokes canUseTool, and auto-ends when the prompt stream closes', async () => {
++    const sdk = new FakeSdkAdapter();
++    const permissionResult: PermissionResult = { behavior: 'deny', message: 'no' };
++    const handler = vi.fn<CanUseToolHandler>(async () => permissionResult);
++    const queue = createPromptQueue();
++    const input: RuntimeQueryInput = {
++      prompt: queue.iterate(),
++      options: {
++        cwd: 'C:/proj',
++        permissionMode: 'default',
++        canUseTool: handler,
++        abortController: new AbortController(),
++      },
++    };
++    sdk.startQuery(input);
++    const handle = sdk.queries[0]!;
++    expect(sdk.queries).toEqual([handle]);
++    expect(sdk.queries[0]).toBe(handle);
++
++    const msg = userPrompt();
++    queue.push(msg);
++    await waitUntil(() => handle.receivedPrompts.length === 1);
++    expect(handle.receivedPrompts[0]).toBe(msg);
++
++    const ask: CanUseToolAsk = {
++      requestId: 'req-1',
++      toolUseID: 'tool-1',
++      signal: new AbortController().signal,
++    };
++    await expect(handle.requestPermission('Bash', { command: 'ls' }, ask)).resolves.toBe(permissionResult);
++    expect(handler).toHaveBeenCalledWith('Bash', { command: 'ls' }, ask);
++
++    const iterator = handle[Symbol.asyncIterator]();
++    const pending = iterator.next();
++    queue.close();
++    await expect(pending).resolves.toMatchObject({ done: true });
++  });
++
++  it('drains queued messages in order and finish() forces the iterator to end immediately', async () => {
++    const sdk = new FakeSdkAdapter();
++    const queue = createPromptQueue();
++    const handler = vi.fn<CanUseToolHandler>(async () => null);
++    const handle = sdk.startQuery({
++      prompt: queue.iterate(),
++      options: {
++        cwd: 'C:/proj',
++        permissionMode: 'default',
++        canUseTool: handler,
++        abortController: new AbortController(),
++      },
++    });
++    const fakeHandle = sdk.queries[0]!;
++    await handle.setModel('sonnet');
++    await expect(handle.setPermissionMode('plan')).resolves.toEqual({ mode: 'plan' });
++    await handle.interrupt();
++
++    const msg1 = { type: 'assistant', uuid: 'm1' } as unknown as SDKMessage;
++    const msg2 = { type: 'assistant', uuid: 'm2' } as unknown as SDKMessage;
++    fakeHandle.pushMessage(msg1);
++    fakeHandle.pushMessage(msg2);
++    const iterator = handle[Symbol.asyncIterator]();
++    await expect(iterator.next()).resolves.toMatchObject({ done: false, value: msg1 });
++    await expect(iterator.next()).resolves.toMatchObject({ done: false, value: msg2 });
++
++    const pending = iterator.next();
++    fakeHandle.finish();
++    await expect(pending).resolves.toMatchObject({ done: true });
++    queue.close();
++
++    const sdk2 = new FakeSdkAdapter();
++    const queue2 = createPromptQueue();
++    sdk2.startQuery({
++      prompt: queue2.iterate(),
++      options: {
++        cwd: 'C:/proj',
++        permissionMode: 'default',
++        canUseTool: handler,
++        abortController: new AbortController(),
++      },
++    });
++    const handle2 = sdk2.queries[0]!;
++    handle2.pushMessage(msg1);
++    handle2.finish();
++    await expect(handle2[Symbol.asyncIterator]().next()).resolves.toMatchObject({ done: true });
++    queue2.close();
++  });
++});
+diff --git a/tests/server/mapping.test.ts b/tests/server/mapping.test.ts
+new file mode 100644
+index 0000000..12aace9
+--- /dev/null
++++ b/tests/server/mapping.test.ts
+@@ -0,0 +1,453 @@
++import { describe, expect, it } from 'vitest';
++import type {
++  SDKAssistantMessage,
++  SDKPartialAssistantMessage,
++  SDKResultMessage,
++  SDKUserMessage,
++  SessionMessage,
++} from '@anthropic-ai/claude-agent-sdk';
++import { TOOL_RESULT_PREVIEW_CHARS, WRITE_PREVIEW_CHARS } from '../../server/config';
++import {
++  deriveToolCallDetail,
++  mapStreamEvent,
++  normalizeAssistantMessage,
++  normalizeHistoryMessages,
++  normalizeToolResults,
++  normalizeTurnResult,
++  parseAskUserQuestionInput,
++} from '../../server/sdk/mapping';
++
++function partial(event: unknown): SDKPartialAssistantMessage {
++  return {
++    type: 'stream_event',
++    event,
++    uuid: 'evt-uuid',
++    session_id: 's',
++    parent_tool_use_id: null,
++  } as unknown as SDKPartialAssistantMessage;
++}
++
++describe('mapping', () => {
++  it('normalizes assistant text, thinking, and tool_use blocks and ignores unknown blocks', () => {
++    const msg = {
++      type: 'assistant',
++      uuid: 'a1',
++      session_id: 's',
++      parent_tool_use_id: null,
++      timestamp: '2026-12-14T10:00:00.000Z',
++      message: {
++        id: 'm1',
++        role: 'assistant',
++        content: [
++          { type: 'text', text: 'hello' },
++          { type: 'thinking', thinking: 'deep thought' },
++          { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } },
++          { type: 'redacted_thinking', data: 'opaque' },
++          { type: 'tool_use', id: 'malformed' },
++        ],
++      },
++    } as unknown as SDKAssistantMessage;
++
++    expect(normalizeAssistantMessage(msg)).toEqual({
++      kind: 'assistant',
++      id: 'a1',
++      timestamp: '2026-12-14T10:00:00.000Z',
++      blocks: [
++        { type: 'text', text: 'hello' },
++        { type: 'thinking', text: 'deep thought' },
++        { type: 'tool_use', toolUseId: 't1', name: 'Bash', input: { command: 'ls' } },
++      ],
++    });
++  });
++
++  it('never throws on malformed assistant message content', () => {
++    const msg = {
++      type: 'assistant',
++      uuid: 'a2',
++      session_id: 's',
++      parent_tool_use_id: null,
++      message: { role: 'assistant', content: 'not-an-array' },
++    } as unknown as SDKAssistantMessage;
++
++    expect(normalizeAssistantMessage(msg).blocks).toEqual([]);
++  });
++
++  it('flattens history user, assistant, and tool_result messages in order with stable ids', () => {
++    const history = [
++      {
++        type: 'user',
++        uuid: 'u1',
++        session_id: 's',
++        parent_tool_use_id: null,
++        parent_agent_id: null,
++        message: { role: 'user', content: [{ type: 'text', text: 'hi' }] },
++      },
++      {
++        type: 'assistant',
++        uuid: 'a1',
++        session_id: 's',
++        parent_tool_use_id: null,
++        parent_agent_id: null,
++        message: {
++          id: 'm1',
++          role: 'assistant',
++          content: [
++            { type: 'text', text: 'running' },
++            { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } },
++          ],
++        },
++      },
++      {
++        type: 'user',
++        uuid: 'u2',
++        session_id: 's',
++        parent_tool_use_id: null,
++        parent_agent_id: null,
++        message: {
++          role: 'user',
++          content: [
++            { type: 'tool_result', tool_use_id: 't1', content: 'ok', is_error: false },
++            { type: 'tool_result', tool_use_id: 't2', content: [{ type: 'text', text: 'bad' }], is_error: true },
++          ],
++        },
++      },
++    ] as unknown as SessionMessage[];
++
++    const items = normalizeHistoryMessages(history);
++    expect(items.map((item) => item.kind)).toEqual(['user', 'assistant', 'tool_result', 'tool_result']);
++    expect(items[0]).toMatchObject({ kind: 'user', id: 'u1', text: 'hi' });
++    expect(items[1]).toMatchObject({ kind: 'assistant', id: 'a1' });
++    expect(items[1]?.kind === 'assistant' ? items[1].blocks : []).toEqual([
++      { type: 'text', text: 'running' },
++      { type: 'tool_use', toolUseId: 't1', name: 'Bash', input: { command: 'npm test' } },
++    ]);
++    expect(items[2]).toMatchObject({
++      kind: 'tool_result',
++      id: 'tool_result:t1',
++      toolUseId: 't1',
++      content: 'ok',
++      isError: false,
++      truncated: false,
++    });
++    expect(items[3]).toMatchObject({
++      kind: 'tool_result',
++      id: 'tool_result:t2',
++      toolUseId: 't2',
++      content: 'bad',
++      isError: true,
++      truncated: false,
++    });
++  });
++
++  it('handles string user history content and skips subagent and system history messages', () => {
++    const items = normalizeHistoryMessages([
++      {
++        type: 'user',
++        uuid: 'u1',
++        session_id: 's',
++        parent_tool_use_id: null,
++        parent_agent_id: null,
++        message: { role: 'user', content: 'plain prompt' },
++      },
++      {
++        type: 'assistant',
++        uuid: 'a-sub',
++        session_id: 's',
++        parent_tool_use_id: 'tool-parent',
++        parent_agent_id: null,
++        message: { role: 'assistant', content: [{ type: 'text', text: 'subagent text' }] },
++      },
++      {
++        type: 'system',
++        uuid: 'sys1',
++        session_id: 's',
++        parent_tool_use_id: null,
++        parent_agent_id: null,
++        message: { content: 'system note' },
++      },
++    ] as unknown as SessionMessage[]);
++
++    expect(items).toEqual([{ kind: 'user', id: 'u1', text: 'plain prompt' }]);
++  });
++
++  it('joins tool_result content arrays, labels images, and reads is_error', () => {
++    const msg = {
++      type: 'user',
++      parent_tool_use_id: null,
++      message: {
++        role: 'user',
++        content: [
++          {
++            type: 'tool_result',
++            tool_use_id: 't1',
++            content: [
++              { type: 'text', text: 'line one' },
++              { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'abc' } },
++              { type: 'text', text: 'line two' },
++            ],
++          },
++          { type: 'tool_result', tool_use_id: 't2', content: 'boom', is_error: true },
++          { type: 'text', text: 'echoed user text' },
++        ],
++      },
++    } as unknown as SDKUserMessage;
++
++    const results = normalizeToolResults(msg);
++    expect(results).toEqual([
++      {
++        kind: 'tool_result',
++        id: 'tool_result:t1',
++        toolUseId: 't1',
++        content: 'line one\n[图片]\nline two',
++        isError: false,
++        truncated: false,
++      },
++      {
++        kind: 'tool_result',
++        id: 'tool_result:t2',
++        toolUseId: 't2',
++        content: 'boom',
++        isError: true,
++        truncated: false,
++      },
++    ]);
++  });
++
++  it('caps tool_result content at TOOL_RESULT_PREVIEW_CHARS and sets truncated', () => {
++    const longContent = 'x'.repeat(TOOL_RESULT_PREVIEW_CHARS + 25);
++    const longMsg = {
++      type: 'user',
++      parent_tool_use_id: null,
++      message: {
++        role: 'user',
++        content: [{ type: 'tool_result', tool_use_id: 't1', content: longContent }],
++      },
++    } as unknown as SDKUserMessage;
++    const [truncatedItem] = normalizeToolResults(longMsg);
++    expect(truncatedItem?.content).toHaveLength(TOOL_RESULT_PREVIEW_CHARS);
++    expect(truncatedItem?.truncated).toBe(true);
++    expect(truncatedItem?.content).toBe(longContent.slice(0, TOOL_RESULT_PREVIEW_CHARS));
++
++    const exactContent = 'y'.repeat(TOOL_RESULT_PREVIEW_CHARS);
++    const exactMsg = {
++      type: 'user',
++      parent_tool_use_id: null,
++      message: {
++        role: 'user',
++        content: [{ type: 'tool_result', tool_use_id: 't2', content: exactContent }],
++      },
++    } as unknown as SDKUserMessage;
++    const [exactItem] = normalizeToolResults(exactMsg);
++    expect(exactItem?.content).toBe(exactContent);
++    expect(exactItem?.truncated).toBe(false);
++  });
++
++  it('maps stream events: message_start id and text/thinking deltas only', () => {
++    expect(
++      mapStreamEvent(partial({ type: 'message_start', message: { id: 'm1', content: [] } }), undefined),
++    ).toEqual({ messageId: 'm1', deltas: [] });
++    expect(
++      mapStreamEvent(partial({ type: 'message_start', message: { id: 'm2', content: [] } }), 'old-id'),
++    ).toEqual({ messageId: 'm2', deltas: [] });
++
++    expect(
++      mapStreamEvent(
++        partial({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'hello' } }),
++        'm1',
++      ),
++    ).toEqual({ messageId: 'm1', deltas: [{ blockIndex: 1, blockType: 'text', text: 'hello' }] });
++
++    expect(
++      mapStreamEvent(
++        partial({ type: 'content_block_delta', index: 2, delta: { type: 'thinking_delta', thinking: 'hmm' } }),
++        'm1',
++      ),
++    ).toEqual({ messageId: 'm1', deltas: [{ blockIndex: 2, blockType: 'thinking', text: 'hmm' }] });
++
++    expect(
++      mapStreamEvent(
++        partial({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{}' } }),
++        'm1',
++      ),
++    ).toEqual({ messageId: 'm1', deltas: [] });
++
++    expect(mapStreamEvent(partial({ type: 'content_block_stop', index: 0 }), 'm1')).toEqual({
++      messageId: 'm1',
++      deltas: [],
++    });
++  });
++
++  it('derives tool call details for bash, edit, write, read, plan, and generic tools', () => {
++    expect(deriveToolCallDetail('Bash', { command: 'npm test', description: 'run tests' })).toEqual({
++      kind: 'bash',
++      command: 'npm test',
++      description: 'run tests',
++    });
++    expect(deriveToolCallDetail('Bash', { command: 'ls' })).toEqual({ kind: 'bash', command: 'ls' });
++
++    expect(
++      deriveToolCallDetail('Edit', { file_path: 'C:/repo/a.ts', old_string: 'a', new_string: 'b' }),
++    ).toEqual({ kind: 'edit', filePath: 'C:/repo/a.ts', oldText: 'a', newText: 'b' });
++
++    expect(deriveToolCallDetail('Write', { file_path: 'C:/repo/f.ts', content: 'hello' })).toEqual({
++      kind: 'write',
++      filePath: 'C:/repo/f.ts',
++      contentPreview: 'hello',
++      truncated: false,
++    });
++    const longContent = 'z'.repeat(WRITE_PREVIEW_CHARS + 10);
++    const writeDetail = deriveToolCallDetail('Write', { file_path: 'C:/repo/big.ts', content: longContent });
++    expect(writeDetail).toEqual({
++      kind: 'write',
++      filePath: 'C:/repo/big.ts',
++      contentPreview: longContent.slice(0, WRITE_PREVIEW_CHARS),
++      truncated: true,
++    });
++
++    expect(deriveToolCallDetail('Read', { file_path: 'C:/repo/read.ts' })).toEqual({
++      kind: 'read',
++      filePath: 'C:/repo/read.ts',
++    });
++
++    expect(deriveToolCallDetail('ExitPlanMode', { plan: 'step 1\nstep 2' })).toEqual({
++      kind: 'plan',
++      plan: 'step 1\nstep 2',
++    });
++    expect(deriveToolCallDetail('ExitPlanMode', { plan: 42 })).toEqual({
++      kind: 'generic',
++      summary: 'ExitPlanMode',
++      input: { plan: 42 },
++    });
++
++    expect(deriveToolCallDetail('WebFetch', { url: 'https://example.com' })).toEqual({
++      kind: 'generic',
++      summary: 'WebFetch',
++      input: { url: 'https://example.com' },
++    });
++  });
++
++  it('parses AskUserQuestion input, normalizes defaults, and clamps to 4 questions', () => {
++    const rawQuestions = [
++      {
++        question: 'Which library?',
++        header: 'Library',
++        multiSelect: false,
++        options: [
++          { label: 'A', description: 'Option A' },
++          { label: 'B', description: 'Option B', preview: 'code preview' },
++        ],
++      },
++      { question: 'Second?', header: 'Two', options: [{ label: 'X', description: 'x' }] },
++      { question: 'Third?', header: 'Three', options: [{ label: 'Y', description: 'y' }] },
++      { question: 'Fourth?', header: 'Four', options: [{ label: 'Z', description: 'z' }] },
++      { question: 'Fifth?', header: 'Five', options: [{ label: 'W', description: 'w' }] },
++    ];
++
++    const parsed = parseAskUserQuestionInput({ questions: rawQuestions });
++    expect(parsed).toHaveLength(4);
++    expect(parsed).toEqual([
++      {
++        question: 'Which library?',
++        header: 'Library',
++        multiSelect: false,
++        options: [
++          { label: 'A', description: 'Option A' },
++          { label: 'B', description: 'Option B', preview: 'code preview' },
++        ],
++      },
++      { question: 'Second?', header: 'Two', multiSelect: false, options: [{ label: 'X', description: 'x' }] },
++      { question: 'Third?', header: 'Three', multiSelect: false, options: [{ label: 'Y', description: 'y' }] },
++      { question: 'Fourth?', header: 'Four', multiSelect: false, options: [{ label: 'Z', description: 'z' }] },
++    ]);
++
++    expect(
++      parseAskUserQuestionInput({
++        questions: [{ question: 'Minimal?', options: [{ label: 'Only' }], multiSelect: true }],
++      }),
++    ).toEqual([
++      {
++        question: 'Minimal?',
++        header: '',
++        multiSelect: true,
++        options: [{ label: 'Only', description: '' }],
++      },
++    ]);
++
++    expect(parseAskUserQuestionInput({})).toBeNull();
++    expect(parseAskUserQuestionInput({ questions: 'nope' })).toBeNull();
++    expect(parseAskUserQuestionInput({ questions: [] })).toBeNull();
++    expect(
++      parseAskUserQuestionInput({ questions: [{ question: 'No options?', header: 'H', options: [] }] }),
++    ).toBeNull();
++    expect(
++      parseAskUserQuestionInput({
++        questions: [{ question: 'Bad option?', header: 'H', options: [{ description: 'missing label' }] }],
++      }),
++    ).toBeNull();
++  });
++
++  it('normalizes turn results for success, error subtypes, and interrupted turns', () => {
++    const success = {
++      type: 'result',
++      subtype: 'success',
++      uuid: 'r1',
++      session_id: 's',
++      duration_ms: 1234,
++      total_cost_usd: 0.0123,
++      num_turns: 2,
++      is_error: false,
++      result: 'done',
++      stop_reason: 'end_turn',
++      permission_denials: [],
++    } as unknown as SDKResultMessage;
++
++    expect(normalizeTurnResult(success, false)).toEqual({
++      kind: 'turn_result',
++      id: 'r1',
++      subtype: 'success',
++      durationMs: 1234,
++      costUsd: 0.0123,
++      numTurns: 2,
++    });
++
++    const error = {
++      type: 'result',
++      subtype: 'error_during_execution',
++      uuid: 'r2',
++      session_id: 's',
++      duration_ms: 50,
++      total_cost_usd: 0.5,
++      num_turns: 3,
++      is_error: true,
++      errors: ['boom'],
++    } as unknown as SDKResultMessage;
++
++    expect(normalizeTurnResult(error, false)).toEqual({
++      kind: 'turn_result',
++      id: 'r2',
++      subtype: 'error_during_execution',
++      durationMs: 50,
++      costUsd: 0.5,
++      numTurns: 3,
++      errors: ['boom'],
++    });
++
++    expect(normalizeTurnResult(error, true)).toMatchObject({
++      kind: 'turn_result',
++      id: 'r2',
++      subtype: 'interrupted',
++      durationMs: 50,
++      costUsd: 0.5,
++      numTurns: 3,
++    });
++
++    for (const subtype of [
++      'error_max_turns',
++      'error_max_budget_usd',
++      'error_max_structured_output_retries',
++    ] as const) {
++      const result = { ...error, subtype } as unknown as SDKResultMessage;
++      expect(normalizeTurnResult(result, false).subtype).toBe(subtype);
++    }
++  });
++});

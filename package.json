@@ -1,0 +1,55 @@
+{
+  "name": "less-claude-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev:server": "tsx watch server/index.ts --dev",
+    "start": "tsx server/index.ts",
+    "test": "vitest run --config vitest.config.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint .",
+    "smoke": "tsx scripts/smoke-sdk.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.346",
+    "@anthropic-ai/sdk": "1.20.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@fastify/static": "8.3.0",
+    "fastify": "5.12.9",
+    "lucide-react": "1.91.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1",
+    "shiki": "4.6.1",
+    "ws": "8.23.2",
+    "zod": "4.6.7",
+    "zustand": "5.1.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@tailwindcss/vite": "4.3.5",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.15",
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@types/ws": "8.18.2",
+    "@vitejs/plugin-react": "6.3.1",
+    "concurrently": "10.1.0",
+    "eslint": "10.17.0",
+    "globals": "17.15.0",
+    "jsdom": "31.3.0",
+    "tailwindcss": "4.3.5",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0",
+    "vite": "8.4.3",
+    "vitest": "5.1.2"
+  }
+}

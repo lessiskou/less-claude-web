@@ -108,3 +108,14 @@ Preflight verdict: no unresolved task/global conflict remains after the rulings 
 - Task 8 ordering ruling: `create_session` → `manager.createSession` → `await catalog.refresh()` → `broadcastSessions()`; `session_state` comes from manager callbacks only. No `sessions_updated` before refresh.
 - Blocker: auto-mode classifier (`volcengine/deepseek-v4.1-flash`) returns HTTP 400, so Bash is denied and cannot be evaluated; retry was denied too. `node_modules` is absent on this machine, and `npm install`, tests, lint, typecheck, and commits all require Bash. Task 8 remains unstarted until the classifier is fixed or auto mode is changed.
 - Task 8 implementer `a6329dbb2e6ae2659` from the prior machine left no files/commits; nothing to clean up.
+- Task 8: dispatched to implementer `a4197d9a7044652e1` (general-purpose, sonnet); BASE `bd29a1f`; brief `task-8-brief.md` (regenerated, 207 lines); report `task-8-report.md`. Waiting.
+- Task 8: implementer `a4197d9a7044652e1` DONE, commit `b718f09`; report `task-8-report.md` (13/13 focused, 118/118 full, lint+typecheck pass). Review package `review-bd29a1f..b718f09.diff`; reviewer `a1bdbff224dcc16bb` (sonnet) dispatched. Waiting.
+- Task 8: reviewer `a1bdbff224dcc16bb` (sonnet) returned Spec ✅ / Approved; no Critical/Important.
+- Task 8: minor (deferred): create_session maps any manager rejection to bad_request, masking infrastructure failures as validation errors.
+- Task 8: minor (deferred): addClient leaves the client registered/counted when buildBootstrap rejects (only gets runtime_error, no bootstrap); path untested.
+- Task 8: minor (deferred): hub rebuilds session_state DTO inline, duplicating manager assembly at manager.ts:418-429.
+- Task 8: minor (deferred): missing tests for positive set_model/set_permission_mode, subscribe without runtime info, and buildBootstrap rejection.
+- Task 8 ⚠️ resolution: `AskUserQuestion` is a typed SDK tool (`AskUserQuestionInput`/`AskUserQuestionOutput` in claude-agent-sdk sdk-tools.d.ts), so the broker literal is valid; carry a real-SDK AskUserQuestion manual step to Task 16.
+- Task 8 ⚠️ resolution: production emit wiring is Task 9's job per plan (manager+broker emit into a late-bound hub broadcast closure); carry as an explicit Task 9 dispatch requirement and app-test check.
+- Task 8 ⚠️ resolution: REST bootstrap reuse is Task 9's job per plan (`context.buildBootstrap` shared by REST/WS); carry as an explicit Task 9 dispatch requirement.
+- Task 8: complete (commits bd29a1f..b718f09, review clean).

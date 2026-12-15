@@ -5,11 +5,32 @@ import type {
   HistoryPage,
   PermissionRequest,
   QuestionRequest,
+  SessionStats,
   SessionSummary,
   TurnResultItem,
   UserItem,
 } from '../../shared/types';
 import { useAppStore } from './store';
+
+const ZERO_STATS: SessionStats = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheCreationTokens: 0,
+  totalInputTokens: 0,
+  cacheHitRate: 0,
+  toolCalls: 0,
+};
+
+const SAMPLE_STATS: SessionStats = {
+  inputTokens: 100,
+  outputTokens: 50,
+  cacheReadTokens: 300,
+  cacheCreationTokens: 20,
+  totalInputTokens: 420,
+  cacheHitRate: 300 / 420,
+  toolCalls: 3,
+};
 
 function session(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -86,6 +107,7 @@ beforeEach(() => {
     history: {},
     loadedHistoryIds: {},
     streaming: {},
+    stats: {},
     pendingPermissions: {},
     pendingQuestions: {},
     externalConfirmed: {},
@@ -309,11 +331,23 @@ describe('applyEvent: sessions_updated / session_state', () => {
 
 describe('history 同步', () => {
   it('prependHistory 前插更早的分页并更新 offset/hasMore', () => {
-    const first: HistoryPage = { items: [userItem('h1'), userItem('h2')], offset: 2, total: 6, hasMore: true };
+    const first: HistoryPage = {
+      items: [userItem('h1'), userItem('h2')],
+      offset: 2,
+      total: 6,
+      hasMore: true,
+      stats: ZERO_STATS,
+    };
     state().setHistory('s1', first);
     expect(state().history['s1']).toEqual({ offset: 2, total: 6, hasMore: true, loading: false });
 
-    const older: HistoryPage = { items: [userItem('h0a'), userItem('h0b')], offset: 0, total: 6, hasMore: false };
+    const older: HistoryPage = {
+      items: [userItem('h0a'), userItem('h0b')],
+      offset: 0,
+      total: 6,
+      hasMore: false,
+      stats: ZERO_STATS,
+    };
     state().prependHistory('s1', older);
 
     expect(state().messages['s1']?.map((item) => item.id)).toEqual(['h0a', 'h0b', 'h1', 'h2']);
@@ -326,6 +360,7 @@ describe('history 同步', () => {
       offset: 0,
       total: 4,
       hasMore: true,
+      stats: ZERO_STATS,
     });
     // 直播消息：h2 已在历史中（去重），live1/live2 为直播独有
     state().applyEvent({ type: 'user_message', sessionId: 's1', item: userItem('h2') });
@@ -338,10 +373,12 @@ describe('history 同步', () => {
       offset: 3,
       total: 4,
       hasMore: true,
+      stats: SAMPLE_STATS,
     });
 
     expect(state().messages['s1']?.map((item) => item.id)).toEqual(['h1', 'h2', 'h3', 'live1', 'live2']);
     expect(state().history['s1']).toEqual({ offset: 3, total: 4, hasMore: true, loading: false });
+    expect(state().stats['s1']).toEqual(SAMPLE_STATS);
   });
 
   it('重选/重连再次 mergeHistory 时保持已加载更早分页的时间顺序，加载更早按钮不重现', () => {
@@ -351,12 +388,14 @@ describe('history 同步', () => {
       offset: 2,
       total: 4,
       hasMore: true,
+      stats: ZERO_STATS,
     });
     state().prependHistory('s1', {
       items: [userItem('m0'), userItem('m1')],
       offset: 0,
       total: 4,
       hasMore: false,
+      stats: ZERO_STATS,
     });
 
     state().mergeHistory('s1', {
@@ -364,6 +403,7 @@ describe('history 同步', () => {
       offset: 2,
       total: 4,
       hasMore: true,
+      stats: ZERO_STATS,
     });
 
     expect(state().messages['s1']?.map((item) => item.id)).toEqual(['m0', 'm1', 'm2', 'm3']);
@@ -376,12 +416,14 @@ describe('history 同步', () => {
       offset: 2,
       total: 5,
       hasMore: true,
+      stats: ZERO_STATS,
     });
     state().prependHistory('s1', {
       items: [userItem('m0'), userItem('m1')],
       offset: 0,
       total: 5,
       hasMore: false,
+      stats: ZERO_STATS,
     });
     state().applyEvent({ type: 'user_message', sessionId: 's1', item: userItem('m4') });
 
@@ -390,6 +432,7 @@ describe('history 同步', () => {
       offset: 2,
       total: 5,
       hasMore: true,
+      stats: ZERO_STATS,
     });
 
     expect(state().messages['s1']?.map((item) => item.id)).toEqual([
@@ -417,8 +460,14 @@ describe('history 同步', () => {
       offset: 0,
       total: 1,
       hasMore: false,
+      stats: ZERO_STATS,
     });
 
     expect(state().streaming['s1']).toBeNull();
+  });
+
+  it('setStats 更新会话统计', () => {
+    state().setStats('s1', SAMPLE_STATS);
+    expect(state().stats['s1']).toEqual(SAMPLE_STATS);
   });
 });

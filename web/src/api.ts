@@ -3,6 +3,7 @@ import type {
   DirsResponse,
   FilePreviewResponse,
   HistoryPage,
+  SessionStats,
   TreeResponse,
 } from '../../shared/types';
 
@@ -78,6 +79,12 @@ export async function fetchMessages(
   const query = params.toString();
   return requestJson<HistoryPage>(
     `/api/sessions/${encodeURIComponent(sessionId)}/messages${query.length > 0 ? `?${query}` : ''}`,
+  );
+}
+
+export async function fetchSessionStats(sessionId: string): Promise<SessionStats> {
+  return requestJson<SessionStats>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/stats`,
   );
 }
 

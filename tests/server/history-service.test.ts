@@ -3,6 +3,16 @@ import type { SessionMessage } from '@anthropic-ai/claude-agent-sdk';
 import { HistoryService } from '../../server/history-service';
 import { FakeSdkAdapter } from '../helpers/fake-sdk';
 
+const ZERO_STATS = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheCreationTokens: 0,
+  totalInputTokens: 0,
+  cacheHitRate: 0,
+  toolCalls: 0,
+};
+
 class RecordingHistorySdk extends FakeSdkAdapter {
   readonly messageCalls: unknown[][] = [];
 
@@ -123,10 +133,10 @@ describe('HistoryService', () => {
     sdk.messages['s1'] = [];
 
     const empty = await service.getPage('s1');
-    expect(empty).toEqual({ items: [], offset: 0, total: 0, hasMore: false });
+    expect(empty).toEqual({ items: [], offset: 0, total: 0, hasMore: false, stats: ZERO_STATS });
 
     const unknown = await service.getPage('missing');
-    expect(unknown).toEqual({ items: [], offset: 0, total: 0, hasMore: false });
+    expect(unknown).toEqual({ items: [], offset: 0, total: 0, hasMore: false, stats: ZERO_STATS });
     expect(sdk.messageCalls).toContainEqual(['missing']);
 
     const failing = new HistoryService({
@@ -137,7 +147,7 @@ describe('HistoryService', () => {
       },
     });
     const failed = await failing.getPage('missing');
-    expect(failed).toEqual({ items: [], offset: 0, total: 0, hasMore: false });
+    expect(failed).toEqual({ items: [], offset: 0, total: 0, hasMore: false, stats: ZERO_STATS });
   });
 
   it('respects a custom pageSize default and clamps it too', async () => {
@@ -158,5 +168,64 @@ describe('HistoryService', () => {
     expect(clamped.offset).toBe(0);
     expect(clamped.items).toHaveLength(450);
     expect(clamped.hasMore).toBe(false);
+  });
+
+  it('resolves the active conversation id for getPage and getStats', async () => {
+    const sdk = new RecordingHistorySdk();
+    sdk.messages['s2'] = [
+      {
+        type: 'assistant',
+        uuid: 'a-1',
+        session_id: 's2',
+        parent_tool_use_id: null,
+        parent_agent_id: null,
+        message: {
+          id: 'msg-1',
+          content: [
+            { type: 'text', text: 'hello' },
+            { type: 'tool_use', id: 'tool-1', name: 'Read', input: {} },
+          ],
+          usage: {
+            input_tokens: 10,
+            output_tokens: 5,
+            cache_read_input_tokens: 30,
+            cache_creation_input_tokens: 0,
+          },
+        },
+      },
+    ] as unknown as SessionMessage[];
+    const service = new HistoryService({
+      sdk,
+      resolveConversationId: (id) => (id === 's1' ? 's2' : id),
+    });
+
+    const page = await service.getPage('s1');
+    expect(sdk.messageCalls).toEqual([['s2']]);
+    expect(page.total).toBe(1);
+    expect(page.stats).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      cacheReadTokens: 30,
+      cacheCreationTokens: 0,
+      totalInputTokens: 40,
+      cacheHitRate: 0.75,
+      toolCalls: 1,
+    });
+
+    const stats = await service.getStats('s1');
+    expect(sdk.messageCalls).toEqual([['s2'], ['s2']]);
+    expect(stats).toEqual(page.stats);
+  });
+
+  it('returns zero stats when getStats cannot read the transcript', async () => {
+    const failing = new HistoryService({
+      sdk: {
+        getSessionMessages: async () => {
+          throw new Error('session not found');
+        },
+      },
+    });
+
+    expect(await failing.getStats('missing')).toEqual(ZERO_STATS);
   });
 });

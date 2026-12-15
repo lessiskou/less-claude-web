@@ -1,8 +1,36 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BootstrapPayload, ChatItem, HistoryPage, SessionSummary } from '../../shared/types';
+import type {
+  BootstrapPayload,
+  ChatItem,
+  FilePreviewResponse,
+  HistoryPage,
+  SessionStats,
+  SessionSummary,
+  TreeResponse,
+} from '../../shared/types';
 import { useAppStore } from './store';
+
+const ZERO_STATS: SessionStats = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheCreationTokens: 0,
+  totalInputTokens: 0,
+  cacheHitRate: 0,
+  toolCalls: 0,
+};
+
+const SAMPLE_STATS: SessionStats = {
+  inputTokens: 100,
+  outputTokens: 20,
+  cacheReadTokens: 80,
+  cacheCreationTokens: 10,
+  totalInputTokens: 190,
+  cacheHitRate: 80 / 190,
+  toolCalls: 2,
+};
 
 /** 捕获 WsClient 构造参数与 send 调用，供测试手动触发 onStatus('open')。 */
 const wsMocks = vi.hoisted(() => ({
@@ -18,7 +46,11 @@ const wsMocks = vi.hoisted(() => ({
 const apiMocks = vi.hoisted(() => ({
   fetchBootstrap: vi.fn<(scope: string, includeArchived: boolean) => Promise<BootstrapPayload>>(),
   fetchMessages: vi.fn<(sessionId: string) => Promise<HistoryPage>>(),
+  fetchSessionStats: vi.fn<(sessionId: string) => Promise<SessionStats>>(),
   fetchDirs: vi.fn<() => Promise<never>>(),
+  fetchTree: vi.fn<(root: string, path: string, showHidden: boolean) => Promise<TreeResponse>>(),
+  fetchFile: vi.fn<(root: string, path: string) => Promise<FilePreviewResponse>>(),
+  rawFileUrl: vi.fn<(root: string, path: string) => string>(),
 }));
 
 vi.mock('./ws', () => ({
@@ -42,7 +74,11 @@ vi.mock('./ws', () => ({
 vi.mock('./api', () => ({
   fetchBootstrap: apiMocks.fetchBootstrap,
   fetchMessages: apiMocks.fetchMessages,
+  fetchSessionStats: apiMocks.fetchSessionStats,
   fetchDirs: apiMocks.fetchDirs,
+  fetchTree: apiMocks.fetchTree,
+  fetchFile: apiMocks.fetchFile,
+  rawFileUrl: apiMocks.rawFileUrl,
 }));
 
 import App from './App';
@@ -98,8 +134,13 @@ beforeEach(() => {
   wsMocks.options = null;
   apiMocks.fetchBootstrap.mockReset();
   apiMocks.fetchMessages.mockReset();
+  apiMocks.fetchSessionStats.mockReset();
   apiMocks.fetchDirs.mockReset();
+  apiMocks.fetchTree.mockReset();
+  apiMocks.fetchFile.mockReset();
+  apiMocks.rawFileUrl.mockReset();
   apiMocks.fetchBootstrap.mockResolvedValue(bootstrapPayload());
+  apiMocks.fetchSessionStats.mockResolvedValue(ZERO_STATS);
   localStorage.clear();
   useAppStore.setState({
     connection: 'closed',
@@ -111,6 +152,7 @@ beforeEach(() => {
     showArchived: false,
     messages: {},
     history: {},
+    stats: {},
   });
 });
 
@@ -187,6 +229,7 @@ describe('App WS open 处理', () => {
       offset: 0,
       total: 1,
       hasMore: false,
+      stats: SAMPLE_STATS,
     });
     await waitFor(() => {
       const ids = (useAppStore.getState().messages.s1 ?? []).map((item) => item.id);
@@ -199,7 +242,13 @@ describe('App WS open 处理', () => {
 
 describe('Composer 会话切换', () => {
   it('切换会话后草稿清空，不会误发到新会话', async () => {
-    apiMocks.fetchMessages.mockResolvedValue({ items: [], offset: 0, total: 0, hasMore: false });
+    apiMocks.fetchMessages.mockResolvedValue({
+      items: [],
+      offset: 0,
+      total: 0,
+      hasMore: false,
+      stats: ZERO_STATS,
+    });
     const payload = bootstrapPayload();
     payload.sessions = [
       webSession('s1', { title: '会话甲' }),
@@ -223,5 +272,76 @@ describe('Composer 会话切换', () => {
     await waitFor(() => expect(useAppStore.getState().selectedSessionId).toBe('s2'));
     const switched = screen.getByLabelText('消息输入框') as HTMLTextAreaElement;
     expect(switched.value).toBe('');
+  });
+});
+
+describe('会话统计刷新', () => {
+  it('选中会话收到 result 后刷新统计并写入 store', async () => {
+    apiMocks.fetchSessionStats.mockResolvedValue(SAMPLE_STATS);
+    useAppStore.setState({ selectedSessionId: 's1' });
+
+    render(<App />);
+    openSocket();
+
+    wsMocks.options!.onEvent({
+      type: 'result',
+      sessionId: 's1',
+      item: {
+        kind: 'turn_result',
+        id: 'r1',
+        subtype: 'success',
+        durationMs: 100,
+        costUsd: 0.01,
+        numTurns: 1,
+      },
+    });
+
+    await waitFor(() => expect(apiMocks.fetchSessionStats).toHaveBeenCalledWith('s1'));
+    await waitFor(() => expect(useAppStore.getState().stats['s1']).toEqual(SAMPLE_STATS));
+  });
+
+  it('切换会话后才返回的统计响应不会写入旧会话', async () => {
+    const stats = deferred<SessionStats>();
+    apiMocks.fetchSessionStats.mockReturnValue(stats.promise);
+    apiMocks.fetchMessages.mockResolvedValue({
+      items: [],
+      offset: 0,
+      total: 0,
+      hasMore: false,
+      stats: ZERO_STATS,
+    });
+    const payload = bootstrapPayload();
+    payload.sessions = [
+      webSession('s1', { title: '会话甲' }),
+      webSession('s2', { title: '会话乙', lastModified: 2_000 }),
+    ];
+    apiMocks.fetchBootstrap.mockResolvedValue(payload);
+    useAppStore.setState({ selectedSessionId: 's1' });
+
+    render(<App />);
+    openSocket();
+    await waitFor(() => expect(useAppStore.getState().sessions).toHaveLength(2));
+
+    wsMocks.options!.onEvent({
+      type: 'result',
+      sessionId: 's1',
+      item: {
+        kind: 'turn_result',
+        id: 'r1',
+        subtype: 'success',
+        durationMs: 100,
+        costUsd: 0.01,
+        numTurns: 1,
+      },
+    });
+    await waitFor(() => expect(apiMocks.fetchSessionStats).toHaveBeenCalledWith('s1'));
+
+    const user = userEvent.setup();
+    await user.click(screen.getByText('会话乙'));
+    await waitFor(() => expect(useAppStore.getState().selectedSessionId).toBe('s2'));
+
+    stats.resolve(SAMPLE_STATS);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(useAppStore.getState().stats['s1']).toEqual(ZERO_STATS);
   });
 });

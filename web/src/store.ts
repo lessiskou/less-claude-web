@@ -8,6 +8,7 @@ import type {
   ProjectGroup,
   QuestionRequest,
   ServerEvent,
+  SessionStats,
   SessionSummary,
 } from '../../shared/types';
 import type { WsStatus } from './ws';
@@ -29,6 +30,7 @@ export interface AppStoreState {
   showArchived: boolean;
   messages: Record<string, ChatItem[]>;
   history: Record<string, HistoryEntry>;
+  stats: Record<string, SessionStats>;
   /** 已加载历史页覆盖的条目 id（每会话）：用于把「更早已加载」与「直播尾部」分开合并。 */
   loadedHistoryIds: Record<string, ReadonlySet<string>>;
   streaming: Record<string, { messageId: string; blocks: AssistantBlock[] } | null>;
@@ -45,6 +47,7 @@ export interface AppStoreState {
   setHistory(sessionId: string, page: HistoryPage): void;
   prependHistory(sessionId: string, page: HistoryPage): void;
   mergeHistory(sessionId: string, page: HistoryPage): void;
+  setStats(sessionId: string, stats: SessionStats): void;
   confirmExternal(sessionId: string): void;
 }
 
@@ -140,6 +143,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   showArchived: false,
   messages: {},
   history: {},
+  stats: {},
   loadedHistoryIds: {},
   streaming: {},
   pendingPermissions: {},
@@ -352,6 +356,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set((state) => ({
       messages: { ...state.messages, [sessionId]: page.items },
       history: { ...state.history, [sessionId]: historyEntry(page) },
+      stats: { ...state.stats, [sessionId]: page.stats },
       // 全新窗口：更早的已加载记录一并作废。
       loadedHistoryIds: {
         ...state.loadedHistoryIds,
@@ -373,6 +378,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return {
         messages: { ...state.messages, [sessionId]: [...fresh, ...existing] },
         history: { ...state.history, [sessionId]: historyEntry(page) },
+        stats: { ...state.stats, [sessionId]: page.stats },
         loadedHistoryIds: { ...state.loadedHistoryIds, [sessionId]: loaded },
       };
     });
@@ -417,6 +423,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ...state.history,
           [sessionId]: { offset, total: page.total, hasMore: offset > 0, loading: false },
         },
+        stats: { ...state.stats, [sessionId]: page.stats },
         loadedHistoryIds: {
           ...state.loadedHistoryIds,
           [sessionId]: new Set([...loaded, ...pageIds]),
@@ -430,6 +437,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   confirmExternal: (sessionId) => {
     set((state) => ({
       externalConfirmed: { ...state.externalConfirmed, [sessionId]: true },
+    }));
+  },
+
+  setStats: (sessionId, stats) => {
+    set((state) => ({
+      stats: { ...state.stats, [sessionId]: stats },
     }));
   },
 }));

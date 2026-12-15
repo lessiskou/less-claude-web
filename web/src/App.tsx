@@ -6,7 +6,7 @@ import {
   type QuestionRequest,
   type SessionSummary,
 } from '../../shared/types';
-import { fetchBootstrap, fetchDirs, fetchMessages } from './api';
+import { fetchBootstrap, fetchDirs, fetchMessages, fetchSessionStats } from './api';
 // 文件适配器按需经命名空间访问：只有选中会话、渲染文件面板后才会真正调用。
 import * as fileApi from './api';
 import { useAppStore, type AppStoreState } from './store';
@@ -18,6 +18,7 @@ import MessageList from './components/MessageList';
 import NewSessionDialog, { type CreateSessionInput } from './components/NewSessionDialog';
 import PendingRequests from './components/PendingRequests';
 import SessionHeader from './components/SessionHeader';
+import SessionStatsBar from './components/SessionStatsBar';
 import Sidebar from './components/Sidebar';
 import { usePermissionNotifications } from './components/useNotifications';
 
@@ -78,6 +79,7 @@ export default function App() {
   const messages = useAppStore((state) => state.messages);
   const streaming = useAppStore((state) => state.streaming);
   const history = useAppStore((state) => state.history);
+  const stats = useAppStore((state) => state.stats);
   const externalConfirmed = useAppStore((state) => state.externalConfirmed);
   const connection = useAppStore((state) => state.connection);
   const pendingPermissions = useAppStore((state) => state.pendingPermissions);
@@ -90,6 +92,26 @@ export default function App() {
     NotificationPermission | null
   >(() => (typeof Notification === 'undefined' ? null : Notification.permission));
   const wsRef = useRef<WsClient | null>(null);
+  const statsSeqRef = useRef(0);
+
+  const refreshStats = (sessionId: string): void => {
+    const seq = statsSeqRef.current + 1;
+    statsSeqRef.current = seq;
+    void (async () => {
+      try {
+        const next = await fetchSessionStats(sessionId);
+        if (
+          statsSeqRef.current !== seq ||
+          useAppStore.getState().selectedSessionId !== sessionId
+        ) {
+          return;
+        }
+        useAppStore.getState().setStats(sessionId, next);
+      } catch {
+        // 统计刷新失败不打断对话，下次加载或回合结束时重试。
+      }
+    })();
+  };
 
   // 待审批请求列表按创建时间升序；store 记录只在事件到达时变化，身份稳定。
   const pendingPermissionList = useMemo(
@@ -108,6 +130,12 @@ export default function App() {
     const client = new WsClient({
       onEvent: (event) => {
         useAppStore.getState().applyEvent(event);
+        if (
+          event.type === 'result' &&
+          useAppStore.getState().selectedSessionId === event.sessionId
+        ) {
+          refreshStats(event.sessionId);
+        }
       },
       onStatus: (status) => {
         useAppStore.getState().setConnection(status);
@@ -170,6 +198,7 @@ export default function App() {
   };
 
   const handleSelect = (sessionId: string): void => {
+    statsSeqRef.current += 1;
     useAppStore.getState().selectSession(sessionId);
     loadSession(sessionId);
   };
@@ -327,6 +356,8 @@ export default function App() {
   const selected = selectedSessionId
     ? sessions.find((item) => item.sessionId === selectedSessionId)
     : undefined;
+  const selectedStats =
+    selectedSessionId !== null ? stats[selectedSessionId] : undefined;
 
   const waitingCount = sessions.filter((item) => item.status === 'waiting_permission').length;
 
@@ -370,22 +401,25 @@ export default function App() {
       {/* 中栏：会话头 + 消息流 + 输入区 */}
       <main className="pane">
         {selected !== undefined ? (
-          <SessionHeader
-            session={selected}
-            onSetModel={(model) => {
-              wsRef.current?.send({ type: 'set_model', sessionId: selected.sessionId, model });
-            }}
-            onSetPermissionMode={(mode) => {
-              wsRef.current?.send({
-                type: 'set_permission_mode',
-                sessionId: selected.sessionId,
-                mode,
-              });
-            }}
-            onReleaseForHandoff={() => {
-              wsRef.current?.send({ type: 'release_session', sessionId: selected.sessionId });
-            }}
-          />
+          <>
+            <SessionHeader
+              session={selected}
+              onSetModel={(model) => {
+                wsRef.current?.send({ type: 'set_model', sessionId: selected.sessionId, model });
+              }}
+              onSetPermissionMode={(mode) => {
+                wsRef.current?.send({
+                  type: 'set_permission_mode',
+                  sessionId: selected.sessionId,
+                  mode,
+                });
+              }}
+              onReleaseForHandoff={() => {
+                wsRef.current?.send({ type: 'release_session', sessionId: selected.sessionId });
+              }}
+            />
+            {selectedStats !== undefined && <SessionStatsBar stats={selectedStats} />}
+          </>
         ) : (
           <header className="pane-head">
             <span className="status-dot is-idle" />

@@ -55,6 +55,7 @@ function seedSdk(): FakeSdkAdapter {
 interface Harness {
   app: FastifyInstance;
   context: AppContext;
+  sdk: FakeSdkAdapter;
 }
 
 async function createHarness(): Promise<Harness> {
@@ -70,7 +71,7 @@ async function createHarness(): Promise<Harness> {
   const app = buildApp(context, { logger: false });
   apps.push(app);
   contexts.push(context);
-  return { app, context };
+  return { app, context, sdk };
 }
 
 it('serves GET /api/health', async () => {
@@ -133,6 +134,15 @@ it('serves session history and maps missing or malformed requests', async () => 
   expect(page.offset).toBe(0);
   expect(page.hasMore).toBe(false);
   expect(page.items).toEqual([{ kind: 'user', id: 'u-1', text: 'hello' }]);
+  expect(page.stats).toEqual({
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    totalInputTokens: 0,
+    cacheHitRate: 0,
+    toolCalls: 0,
+  });
 
   const missing = await app.inject({
     method: 'GET',
@@ -154,6 +164,52 @@ it('serves session history and maps missing or malformed requests', async () => 
   });
   expect(badOffset.statusCode).toBe(400);
   expect(badOffset.json()).toEqual({ error: 'bad_request' });
+});
+
+it('serves session stats and returns 404 for an unknown session', async () => {
+  const h = await createHarness();
+  h.sdk.messages[KNOWN_SESSION_ID] = [
+    ...h.sdk.messages[KNOWN_SESSION_ID]!,
+    {
+      type: 'assistant',
+      uuid: 'a-1',
+      session_id: KNOWN_SESSION_ID,
+      parent_tool_use_id: null,
+      parent_agent_id: null,
+      message: {
+        id: 'msg-1',
+        content: [{ type: 'tool_use', id: 'tool-1', name: 'Read', input: {} }],
+        usage: {
+          input_tokens: 100,
+          output_tokens: 20,
+          cache_read_input_tokens: 300,
+          cache_creation_input_tokens: 50,
+        },
+      },
+    } as unknown as SessionMessage,
+  ];
+
+  const ok = await h.app.inject({
+    method: 'GET',
+    url: `/api/sessions/${KNOWN_SESSION_ID}/stats`,
+  });
+  expect(ok.statusCode).toBe(200);
+  expect(ok.json()).toEqual({
+    inputTokens: 100,
+    outputTokens: 20,
+    cacheReadTokens: 300,
+    cacheCreationTokens: 50,
+    totalInputTokens: 450,
+    cacheHitRate: 300 / 450,
+    toolCalls: 1,
+  });
+
+  const missing = await h.app.inject({
+    method: 'GET',
+    url: '/api/sessions/unknown-id/stats',
+  });
+  expect(missing.statusCode).toBe(404);
+  expect(missing.json()).toEqual({ error: 'unknown_session' });
 });
 
 describe('WS upgrade Host/Origin 校验', () => {

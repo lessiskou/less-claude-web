@@ -24,6 +24,16 @@ import {
 } from '../../shared/types';
 import { FakeSdkAdapter, type FakeQueryHandle } from '../helpers/fake-sdk';
 
+const ZERO_STATS = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheCreationTokens: 0,
+  totalInputTokens: 0,
+  cacheHitRate: 0,
+  toolCalls: 0,
+};
+
 type SeedSession = SDKSessionInfo & { programmatic?: boolean };
 type BootstrapEvent = Extract<ServerEvent, { type: 'bootstrap' }>;
 type SessionStateEvent = Extract<ServerEvent, { type: 'session_state' }>;
@@ -395,7 +405,13 @@ describe('app integration', () => {
       url: `/api/sessions/${sessionId}/messages`,
     });
     expect(emptyHistory.statusCode).toBe(200);
-    expect(emptyHistory.json()).toEqual({ items: [], offset: 0, total: 0, hasMore: false });
+    expect(emptyHistory.json()).toEqual({
+      items: [],
+      offset: 0,
+      total: 0,
+      hasMore: false,
+      stats: ZERO_STATS,
+    });
 
     h.sdk.messages[sessionId] = [
       historyMessage(sessionId, clientMessageId, prompt),
@@ -419,6 +435,7 @@ describe('app integration', () => {
       offset: 0,
       total: 2,
       hasMore: false,
+      stats: ZERO_STATS,
     });
 
     const unknown = await h.app.inject({

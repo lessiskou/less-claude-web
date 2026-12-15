@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatCost, formatDuration, relativeTime } from './format';
+import { formatBytes, formatCost, formatDuration, formatTokens, relativeTime } from './format';
 
 const now = 1_000_000;
 
@@ -52,5 +52,17 @@ describe('formatDuration', () => {
     expect(formatDuration(12_345)).toBe('12.3s');
     expect(formatDuration(500)).toBe('0.5s');
     expect(formatDuration(0)).toBe('0.0s');
+  });
+});
+
+describe('formatTokens', () => {
+  it('紧凑格式：k / M，去掉多余的 .0', () => {
+    expect(formatTokens(0)).toBe('0');
+    expect(formatTokens(-5)).toBe('0');
+    expect(formatTokens(999)).toBe('999');
+    expect(formatTokens(1_000)).toBe('1k');
+    expect(formatTokens(1_200)).toBe('1.2k');
+    expect(formatTokens(1_000_000)).toBe('1M');
+    expect(formatTokens(3_400_000)).toBe('3.4M');
   });
 });

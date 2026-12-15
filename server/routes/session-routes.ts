@@ -95,4 +95,11 @@ export function registerSessionRoutes(app: FastifyInstance, context: AppContext)
       return reply.send(await context.history.getPage(request.params.id, pageOptions));
     },
   );
+
+  app.get<{ Params: SessionParams }>('/api/sessions/:id/stats', async (request, reply) => {
+    if (context.catalog.findSession(request.params.id) === undefined) {
+      return sendError(reply, 404, 'unknown_session');
+    }
+    return reply.send(await context.history.getStats(request.params.id));
+  });
 }

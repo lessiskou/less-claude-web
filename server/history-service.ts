@@ -1,18 +1,32 @@
 import type { SessionMessage } from '@anthropic-ai/claude-agent-sdk';
-import { HISTORY_PAGE_SIZE, type ChatItem, type HistoryPage } from '../shared/types';
+import { HISTORY_PAGE_SIZE, type ChatItem, type HistoryPage, type SessionStats } from '../shared/types';
 import type { SdkAdapter } from './sdk/adapter';
 import { normalizeHistoryMessages } from './sdk/mapping';
+import { computeSessionStats } from './sdk/stats';
 
 export interface HistoryServiceDeps {
   sdk: Pick<SdkAdapter, 'getSessionMessages'>;
   pageSize?: number;
+  resolveConversationId?: (sessionId: string) => string;
 }
 
 const MIN_PAGE_SIZE = 1;
 const MAX_PAGE_SIZE = 500;
 
+function emptyStats(): SessionStats {
+  return {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    totalInputTokens: 0,
+    cacheHitRate: 0,
+    toolCalls: 0,
+  };
+}
+
 function emptyPage(): HistoryPage {
-  return { items: [], offset: 0, total: 0, hasMore: false };
+  return { items: [], offset: 0, total: 0, hasMore: false, stats: emptyStats() };
 }
 
 function clampLimit(requested: number | undefined, fallback: number): number {
@@ -45,6 +59,10 @@ export class HistoryService {
     this.defaultLimit = clampLimit(deps.pageSize, HISTORY_PAGE_SIZE);
   }
 
+  private resolveId(sessionId: string): string {
+    return this.deps.resolveConversationId?.(sessionId) ?? sessionId;
+  }
+
   async getPage(
     sessionId: string,
     opts?: { limit?: number; offset?: number },
@@ -53,7 +71,7 @@ export class HistoryService {
     try {
       // Read the whole transcript first; the SDK's offset/limit would page raw
       // transcript entries rather than normalized chat items.
-      raw = await this.deps.sdk.getSessionMessages(sessionId);
+      raw = await this.deps.sdk.getSessionMessages(this.resolveId(sessionId));
     } catch {
       return emptyPage();
     }
@@ -74,6 +92,17 @@ export class HistoryService {
       offset,
       total,
       hasMore: offset > 0,
+      stats: computeSessionStats(raw),
     };
+  }
+
+  async getStats(sessionId: string): Promise<SessionStats> {
+    let raw: SessionMessage[];
+    try {
+      raw = await this.deps.sdk.getSessionMessages(this.resolveId(sessionId));
+    } catch {
+      return emptyStats();
+    }
+    return computeSessionStats(raw);
   }
 }

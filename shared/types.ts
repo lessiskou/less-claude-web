@@ -35,7 +35,16 @@ export interface TurnResultItem {
   durationMs: number; costUsd: number; numTurns: number; errors?: string[];
 }
 export type ChatItem = UserItem | AssistantItem | ToolResultItem | SystemNoteItem | TurnResultItem;
-export interface HistoryPage { items: ChatItem[]; offset: number; total: number; hasMore: boolean }
+export interface SessionStats {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  totalInputTokens: number;
+  cacheHitRate: number;
+  toolCalls: number;
+}
+export interface HistoryPage { items: ChatItem[]; offset: number; total: number; hasMore: boolean; stats: SessionStats }
 
 export type ToolCallDetail =
   | { kind: 'bash'; command: string; description?: string }

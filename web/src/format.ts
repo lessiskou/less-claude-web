@@ -49,3 +49,21 @@ export function formatDuration(ms: number): string {
   }
   return `${(ms / 1000).toFixed(1)}s`;
 }
+
+function compactOneDecimal(value: number): string {
+  return value.toFixed(1).replace(/\.0$/, '');
+}
+
+/** Token 数量紧凑格式：1k 以下整数，之后保留一位小数（去掉 .0），单位 k / M。 */
+export function formatTokens(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) {
+    return '0';
+  }
+  if (value < 1_000) {
+    return String(Math.round(value));
+  }
+  if (value < 1_000_000) {
+    return `${compactOneDecimal(value / 1_000)}k`;
+  }
+  return `${compactOneDecimal(value / 1_000_000)}M`;
+}

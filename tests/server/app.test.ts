@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { SDKSessionInfo, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKMessage, SDKSessionInfo, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp, isAllowedUpgrade } from '../../server/app';
@@ -132,6 +132,66 @@ it('serves the injected Claude Code CLI version in /api/bootstrap', async () => 
 
   expect(res.statusCode).toBe(200);
   expect((res.json() as BootstrapPayload).claudeCodeVersion).toBe('2.1.347');
+});
+
+it('resolves history stats through the new conversation id after conversation_reset', async () => {
+  const { context, sdk } = await createHarness();
+  const NEW_CONVERSATION_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  sdk.messages[NEW_CONVERSATION_ID] = [
+    {
+      type: 'assistant',
+      uuid: 'a-new',
+      session_id: NEW_CONVERSATION_ID,
+      parent_tool_use_id: null,
+      parent_agent_id: null,
+      message: {
+        id: 'msg-new',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'fresh conversation' }],
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          cache_read_input_tokens: 20,
+          cache_creation_input_tokens: 0,
+        },
+      },
+    } as unknown as SessionMessage,
+  ];
+
+  await context.manager.sendPrompt({
+    sessionId: KNOWN_SESSION_ID,
+    cwd: KNOWN_CWD,
+    text: 'hi',
+    clientMessageId: 'c-1',
+  });
+  const handle = sdk.queries.at(-1);
+  expect(handle).toBeDefined();
+  handle!.pushMessage({
+    type: 'conversation_reset',
+    new_conversation_id: NEW_CONVERSATION_ID,
+    uuid: 'cr-1',
+    session_id: KNOWN_SESSION_ID,
+  } as unknown as SDKMessage);
+
+  let resolved = false;
+  for (let i = 0; i < 200; i += 1) {
+    if (context.manager.resolveConversationId(KNOWN_SESSION_ID) === NEW_CONVERSATION_ID) {
+      resolved = true;
+      break;
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  expect(resolved).toBe(true);
+
+  const stats = await context.history.getStats(KNOWN_SESSION_ID);
+  expect(stats).toMatchObject({
+    inputTokens: 10,
+    outputTokens: 5,
+    cacheReadTokens: 20,
+    cacheCreationTokens: 0,
+    totalInputTokens: 30,
+    toolCalls: 0,
+  });
 });
 
 it('serves session history and maps missing or malformed requests', async () => {

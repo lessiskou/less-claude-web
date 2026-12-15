@@ -357,6 +357,16 @@ export class WsHub {
         this.sendTo(client.id, { type: 'question_request', sessionId, request });
       }
     }
+    const summary = this.deps.catalog.findSession(sessionId);
+    const cwd = info?.cwd ?? summary?.cwd;
+    const commands =
+      this.deps.manager.getCommands(sessionId) ??
+      (cwd !== undefined && cwd.length > 0
+        ? this.deps.manager.getCommandsForCwd(cwd)
+        : undefined);
+    if (commands !== undefined) {
+      this.sendTo(client.id, { type: 'commands_updated', sessionId, commands });
+    }
   }
 
   private async handlePrompt(

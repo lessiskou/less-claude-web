@@ -5,10 +5,12 @@ import type {
   SDKResultMessage,
   SDKUserMessage,
   SessionMessage,
+  SlashCommand,
 } from '@anthropic-ai/claude-agent-sdk';
 import { TOOL_RESULT_PREVIEW_CHARS, WRITE_PREVIEW_CHARS } from '../../server/config';
 import {
   deriveToolCallDetail,
+  mapSlashCommands,
   mapStreamEvent,
   normalizeAssistantMessage,
   normalizeHistoryMessages,
@@ -449,5 +451,32 @@ describe('mapping', () => {
       const result = { ...error, subtype } as unknown as SDKResultMessage;
       expect(normalizeTurnResult(result, false).subtype).toBe(subtype);
     }
+  });
+});
+
+describe('mapSlashCommands', () => {
+  it('filters terminal-only commands and omits empty optional fields', () => {
+    const raw: SlashCommand[] = [
+      { name: 'help', description: 'Show help', argumentHint: '[topic]' },
+      { name: 'exit', description: 'Exit CLI', argumentHint: '' },
+      { name: 'review', description: 'Review code', argumentHint: '', aliases: ['rv'] },
+      { name: 'cost', description: 'Show cost', argumentHint: '', aliases: [] },
+    ];
+
+    expect(mapSlashCommands(raw, new Set(['exit']))).toEqual([
+      { name: 'help', description: 'Show help', argumentHint: '[topic]' },
+      { name: 'review', description: 'Review code', aliases: ['rv'] },
+      { name: 'cost', description: 'Show cost' },
+    ]);
+  });
+
+  it('keeps all commands when terminal set is empty and drops whitespace-only hints', () => {
+    const raw: SlashCommand[] = [
+      { name: 'clear', description: 'Clear', argumentHint: '   ' },
+    ];
+
+    expect(mapSlashCommands(raw, new Set())).toEqual([
+      { name: 'clear', description: 'Clear' },
+    ]);
   });
 });

@@ -145,6 +145,39 @@ describe('createSdkAdapter', () => {
     expect(options && 'settingSources' in options).toBe(false);
   });
 
+  it('exposes the underlying query supportedCommands method through the returned handle', async () => {
+    const commands = [{ name: 'review', description: 'Review code', argumentHint: '' }];
+    const supportedCommands = vi.fn(async () => commands);
+    const fakeQuery = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => new Promise<IteratorResult<SDKMessage>>(() => {}),
+      }),
+      interrupt: vi.fn(async () => undefined),
+      setModel: vi.fn(async () => undefined),
+      setPermissionMode: vi.fn(async () => ({ mode: 'default' as const })),
+      supportedCommands,
+    } as unknown as Query;
+    const adapter = createSdkAdapter({
+      query: () => fakeQuery,
+      listSessions: async () => [],
+      getSessionInfo: async () => undefined,
+      getSessionMessages: async () => [],
+    });
+    const handle = adapter.startQuery({
+      prompt: (async function* empty(): AsyncGenerator<SDKUserMessage> {})(),
+      options: {
+        cwd: 'C:/proj',
+        permissionMode: 'default',
+        canUseTool: vi.fn<CanUseToolHandler>(async () => null),
+        abortController: new AbortController(),
+      },
+    });
+
+    expect(handle.supportedCommands).toBeTypeOf('function');
+    await expect(handle.supportedCommands?.()).resolves.toEqual(commands);
+    expect(supportedCommands).toHaveBeenCalledTimes(1);
+  });
+
   it('wraps canUseTool: forwards ask fields and input, and returns the handler result', async () => {
     const captured: QueryParams[] = [];
     const adapter = createSdkAdapter({ query: createFakeQuery(captured) });

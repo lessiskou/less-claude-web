@@ -83,7 +83,10 @@ export async function createContext(opts: CreateContextOptions): Promise<AppCont
     runtimeSessions: () => manager.listRuntimeSessions(),
     now: opts.now,
   });
-  const history = new HistoryService({ sdk });
+  const history = new HistoryService({
+    sdk,
+    resolveConversationId: (id) => manager.resolveConversationId(id),
+  });
   const fsService = new FsService({
     // The catalog already folds runtime cwds in via its callback; the union
     // is idempotent and matches the bootstrap allowed-root set.

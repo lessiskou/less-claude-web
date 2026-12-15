@@ -4,6 +4,7 @@ import type {
   SDKSessionInfo,
   SDKUserMessage,
   SessionMessage,
+  SlashCommand,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { PermissionMode } from '../../shared/types';
 import type {
@@ -16,6 +17,7 @@ import type {
 export class FakeQueryHandle implements RuntimeQueryHandle {
   readonly receivedPrompts: SDKUserMessage[] = [];
   interruptCalls = 0;
+  supportedCommandsResult: SlashCommand[] | null = null;
   private readonly input: RuntimeQueryInput;
   private readonly queue: SDKMessage[] = [];
   private readonly waiters: Array<() => void> = [];
@@ -116,6 +118,13 @@ export class FakeQueryHandle implements RuntimeQueryHandle {
 
   async setPermissionMode(mode: PermissionMode): Promise<{ mode?: PermissionMode }> {
     return { mode };
+  }
+
+  async supportedCommands(): Promise<SlashCommand[]> {
+    if (this.supportedCommandsResult === null) {
+      throw new Error('supportedCommands not configured');
+    }
+    return this.supportedCommandsResult;
   }
 }
 

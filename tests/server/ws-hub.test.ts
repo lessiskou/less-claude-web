@@ -22,6 +22,7 @@ type ErrorEvent = Extract<ServerEvent, { type: 'error' }>;
 type PermissionRequestEvent = Extract<ServerEvent, { type: 'permission_request' }>;
 type QuestionRequestEvent = Extract<ServerEvent, { type: 'question_request' }>;
 type PermissionResolvedEvent = Extract<ServerEvent, { type: 'permission_resolved' }>;
+type CommandsUpdatedEvent = Extract<ServerEvent, { type: 'commands_updated' }>;
 
 const KNOWN_UUID = '11111111-2222-4333-8444-555555555555';
 const HANDOFF_BLOCKED_MESSAGE = '会话正在运行或等待审批，先在网页处理后再交接。';
@@ -504,6 +505,52 @@ describe('WsHub', () => {
     });
     h.broker.cancelForSession('int1');
     await Promise.all([permissionPromise, questionPromise, otherPending]);
+  });
+
+  it('subscribe replays cached commands from session cache, then cwd fallback cache', async () => {
+    const h = await createHubHarness();
+    const a = await connect(h.hub);
+    const cwd = await makeTempDir();
+    const sessionA = randomUUID();
+    const sessionB = randomUUID();
+    await h.hub.handleMessage(a.id, {
+      type: 'create_session',
+      sessionId: sessionA,
+      cwd,
+      prompt: 'work',
+      clientMessageId: randomUUID(),
+    });
+    h.sdk.queries[0]!.pushMessage({
+      type: 'system',
+      subtype: 'commands_changed',
+      commands: [{ name: 'review', description: 'Review code', argumentHint: '' }],
+      uuid: 'cc-1',
+      session_id: sessionA,
+    } as unknown as SDKMessage);
+    await settleUntil(() => h.manager.getCommands(sessionA) !== undefined);
+
+    const b = await connect(h.hub);
+    await h.hub.handleMessage(b.id, { type: 'subscribe', sessionId: sessionA });
+    expect(eventsOf<CommandsUpdatedEvent>(b.events, 'commands_updated')).toContainEqual({
+      type: 'commands_updated',
+      sessionId: sessionA,
+      commands: [{ name: 'review', description: 'Review code' }],
+    });
+
+    await h.hub.handleMessage(a.id, {
+      type: 'create_session',
+      sessionId: sessionB,
+      cwd,
+      prompt: 'other work',
+      clientMessageId: randomUUID(),
+    });
+    const c = await connect(h.hub);
+    await h.hub.handleMessage(c.id, { type: 'subscribe', sessionId: sessionB });
+    expect(eventsOf<CommandsUpdatedEvent>(c.events, 'commands_updated')).toContainEqual({
+      type: 'commands_updated',
+      sessionId: sessionB,
+      commands: [{ name: 'review', description: 'Review code' }],
+    });
   });
 
   it('permission_response resolves once, broadcasts permission_resolved, and ignores a late response', async () => {

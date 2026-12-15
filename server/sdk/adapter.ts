@@ -12,6 +12,7 @@ import {
   type SDKSessionInfo,
   type SDKUserMessage,
   type SessionMessage,
+  type SlashCommand,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { PermissionMode } from '../../shared/types';
 
@@ -53,6 +54,7 @@ export interface RuntimeQueryHandle extends AsyncIterable<SDKMessage> {
   interrupt(): Promise<unknown>;
   setModel(model?: string): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<{ mode?: PermissionMode } | undefined>;
+  supportedCommands?(): Promise<SlashCommand[]>;
 }
 
 export interface SdkAdapter {

@@ -1,4 +1,10 @@
-import type { ManagedStatus, PermissionMode, ServerEvent, SessionStatus } from '../../shared/types';
+import type {
+  ManagedStatus,
+  PermissionMode,
+  ServerEvent,
+  SessionStatus,
+  SlashCommandInfo,
+} from '../../shared/types';
 import {
   IDLE_RELEASE_MS,
   NO_CLIENT_RELEASE_MS,
@@ -72,6 +78,10 @@ function unrefTimer(timer: unknown): void {
   }
 }
 
+function cwdCacheKey(cwd: string): string {
+  return process.platform === 'win32' ? cwd.toLowerCase() : cwd;
+}
+
 export class RuntimeManager {
   private readonly deps: RuntimeManagerDeps;
   private readonly now: () => number;
@@ -81,6 +91,9 @@ export class RuntimeManager {
   private readonly sweepIntervalMs: number;
   private readonly runtimes = new Map<string, RuntimeEntry>();
   private readonly locks = new Map<string, Promise<void>>();
+  private readonly commandsBySession = new Map<string, SlashCommandInfo[]>();
+  private readonly commandsByCwd = new Map<string, SlashCommandInfo[]>();
+  private readonly conversationAliases = new Map<string, string>();
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private noClientTimer: ReturnType<typeof setTimeout> | null = null;
   private clientCount = 0;
@@ -107,6 +120,18 @@ export class RuntimeManager {
     const entry = this.runtimes.get(sessionId);
     if (entry === undefined) return null;
     return this.buildLite(sessionId, entry);
+  }
+
+  getCommands(sessionId: string): SlashCommandInfo[] | undefined {
+    return this.commandsBySession.get(sessionId);
+  }
+
+  getCommandsForCwd(cwd: string): SlashCommandInfo[] | undefined {
+    return this.commandsByCwd.get(cwdCacheKey(cwd));
+  }
+
+  resolveConversationId(sessionId: string): string {
+    return this.conversationAliases.get(sessionId) ?? sessionId;
   }
 
   listRuntimeSessions(): RuntimeSessionLite[] {
@@ -193,7 +218,7 @@ export class RuntimeManager {
       const runtime = this.createRuntime({
         sessionId: input.sessionId,
         cwd: input.cwd,
-        resume: input.sessionId,
+        resume: this.resolveConversationId(input.sessionId),
         model,
         permissionMode,
       });
@@ -381,6 +406,22 @@ export class RuntimeManager {
           sessionId: input.sessionId,
           message,
           code: 'runtime_error',
+        });
+      },
+      onCommands: (commands) => {
+        this.commandsBySession.set(input.sessionId, commands);
+        this.commandsByCwd.set(cwdCacheKey(input.cwd), commands);
+        this.emit({ type: 'commands_updated', sessionId: input.sessionId, commands });
+      },
+      onSystemNote: (item) => {
+        this.emit({ type: 'system_note', sessionId: input.sessionId, item });
+      },
+      onConversationReset: (newConversationId) => {
+        this.conversationAliases.set(input.sessionId, newConversationId);
+        this.emit({
+          type: 'conversation_reset',
+          sessionId: input.sessionId,
+          newConversationId,
         });
       },
     };

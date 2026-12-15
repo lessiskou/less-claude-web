@@ -3,10 +3,13 @@ import type {
   PermissionResult,
   PermissionUpdate,
   SDKMessage,
+  SlashCommand,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { PermissionMode } from '../../shared/types';
 import type {
   AssistantItem,
+  SlashCommandInfo,
+  SystemNoteItem,
   ToolResultItem,
   TurnResultItem,
   UserItem,
@@ -40,6 +43,19 @@ class RecordingSdkAdapter extends FakeSdkAdapter {
 class ThrowingSdkAdapter extends RecordingSdkAdapter {
   override startQuery(): RuntimeQueryHandle {
     throw new Error('spawn ENOENT');
+  }
+}
+
+class DeferredCommandsSdk extends RecordingSdkAdapter {
+  readonly pendingResolvers: Array<(commands: SlashCommand[]) => void> = [];
+
+  override startQuery(input: RuntimeQueryInput): RuntimeQueryHandle {
+    const handle = super.startQuery(input) as FakeQueryHandle;
+    handle.supportedCommands = () =>
+      new Promise<SlashCommand[]>((resolve) => {
+        this.pendingResolvers.push(resolve);
+      });
+    return handle;
   }
 }
 
@@ -87,6 +103,9 @@ interface Collector {
   toolResults: ToolResultItem[];
   results: TurnResultItem[];
   errors: Array<{ message: string; retryable: boolean }>;
+  commands: SlashCommandInfo[][];
+  systemNotes: SystemNoteItem[];
+  resets: string[];
   callbacks: RuntimeCallbacks;
 }
 
@@ -98,6 +117,9 @@ function createCollector(): Collector {
   const toolResults: ToolResultItem[] = [];
   const results: TurnResultItem[] = [];
   const errors: Collector['errors'] = [];
+  const commands: SlashCommandInfo[][] = [];
+  const systemNotes: SystemNoteItem[] = [];
+  const resets: string[] = [];
   return {
     states,
     users,
@@ -106,6 +128,9 @@ function createCollector(): Collector {
     toolResults,
     results,
     errors,
+    commands,
+    systemNotes,
+    resets,
     callbacks: {
       onState: (state) => states.push(state),
       onUserMessage: (item) => users.push(item),
@@ -114,6 +139,9 @@ function createCollector(): Collector {
       onToolResult: (item) => toolResults.push(item),
       onResult: (item) => results.push(item),
       onError: (message, retryable) => errors.push({ message, retryable }),
+      onCommands: (list) => commands.push(list),
+      onSystemNote: (item) => systemNotes.push(item),
+      onConversationReset: (newConversationId) => resets.push(newConversationId),
     },
   };
 }
@@ -213,6 +241,7 @@ function initMessage(
   sessionId: string,
   model = 'claude-opus-4',
   permissionMode: PermissionMode = 'plan',
+  extras: Record<string, unknown> = {},
 ): SDKMessage {
   return {
     type: 'system',
@@ -220,6 +249,7 @@ function initMessage(
     session_id: sessionId,
     model,
     permissionMode,
+    ...extras,
   } as unknown as SDKMessage;
 }
 
@@ -573,6 +603,193 @@ describe('SessionRuntime', () => {
     expect(harness.collector.errors).toHaveLength(1);
     expect(harness.collector.errors[0]?.message).toContain('preassigned');
     expect(harness.collector.errors[0]?.message).toContain('other-session');
+  });
+
+  it('accepts the resumed conversation id in init without error', async () => {
+    const harness = createHarness({ sessionId: 'preassigned', resume: 'resume-1' });
+    const handle = await startRuntime(harness);
+
+    handle.pushMessage(initMessage('resume-1', 'claude-opus-4', 'plan'));
+    await waitUntil(() => harness.runtime.model === 'claude-opus-4');
+
+    expect(harness.runtime.sessionId).toBe('preassigned');
+    expect(harness.collector.errors).toEqual([]);
+    expect(harness.runtime.status).not.toBe('error');
+  });
+
+  it('filters supportedCommands using terminal names from init and maps fields', async () => {
+    const sdk = new DeferredCommandsSdk();
+    const harness = createHarness({ sdk });
+    const handle = await startRuntime(harness);
+    await waitUntil(() => sdk.pendingResolvers.length === 1);
+
+    handle.pushMessage(
+      initMessage('sess-1', 'claude-opus-4', 'default', {
+        slash_commands: ['help', 'exit', 'review'],
+        terminal_slash_commands: ['exit'],
+      }),
+    );
+    await waitUntil(() => harness.runtime.model === 'claude-opus-4');
+
+    sdk.pendingResolvers[0]!([
+      { name: 'help', description: 'Show help', argumentHint: '[topic]' },
+      { name: 'exit', description: 'Exit CLI', argumentHint: '' },
+      { name: 'review', description: 'Review code', argumentHint: '', aliases: ['rv'] },
+    ]);
+    await waitUntil(() => harness.collector.commands.length === 1);
+
+    expect(harness.collector.commands.at(-1)).toEqual([
+      { name: 'help', description: 'Show help', argumentHint: '[topic]' },
+      { name: 'review', description: 'Review code', aliases: ['rv'] },
+    ]);
+    expect(harness.collector.errors).toEqual([]);
+  });
+
+  it('re-emits filtered commands when init arrives after supportedCommands resolved', async () => {
+    class EagerCommandsSdk extends RecordingSdkAdapter {
+      override startQuery(input: RuntimeQueryInput): RuntimeQueryHandle {
+        const handle = super.startQuery(input) as FakeQueryHandle;
+        handle.supportedCommandsResult = [
+          { name: 'help', description: 'Show help', argumentHint: '' },
+          { name: 'exit', description: 'Exit CLI', argumentHint: '' },
+        ];
+        return handle;
+      }
+    }
+    const eager = new EagerCommandsSdk();
+    const harness = createHarness({ sdk: eager });
+    const handle = await startRuntime(harness);
+    await waitUntil(() => harness.collector.commands.length > 0);
+
+    handle.pushMessage(
+      initMessage('sess-1', 'claude-opus-4', 'default', {
+        slash_commands: ['help', 'exit'],
+        terminal_slash_commands: ['exit'],
+      }),
+    );
+    await waitUntil(
+      () => harness.collector.commands.at(-1)?.length === 1,
+    );
+
+    expect(harness.collector.commands.at(-1)).toEqual([
+      { name: 'help', description: 'Show help' },
+    ]);
+  });
+
+  it('falls back to init slash_commands names when supportedCommands rejects', async () => {
+    const harness = createHarness();
+    const handle = await startRuntime(harness);
+
+    handle.pushMessage(
+      initMessage('sess-1', 'claude-opus-4', 'default', {
+        slash_commands: ['help', 'exit', 'review'],
+        terminal_slash_commands: ['exit'],
+      }),
+    );
+    await waitUntil(() => harness.collector.commands.length > 0);
+
+    expect(harness.collector.commands.at(-1)).toEqual([
+      { name: 'help', description: '' },
+      { name: 'review', description: '' },
+    ]);
+    expect(harness.collector.errors).toEqual([]);
+  });
+
+  it('replaces commands on system/commands_changed with terminal filtering', async () => {
+    const harness = createHarness();
+    const handle = await startRuntime(harness);
+    handle.pushMessage(
+      initMessage('sess-1', 'claude-opus-4', 'default', {
+        slash_commands: ['help'],
+        terminal_slash_commands: ['exit'],
+      }),
+    );
+    await waitUntil(() => harness.runtime.model === 'claude-opus-4');
+    await waitUntil(() => harness.collector.commands.length > 0);
+
+    handle.pushMessage({
+      type: 'system',
+      subtype: 'commands_changed',
+      commands: [
+        { name: 'review', description: 'Review code', argumentHint: '' },
+        { name: 'exit', description: 'Exit CLI', argumentHint: '' },
+      ],
+      uuid: 'cc-1',
+      session_id: 'sess-1',
+    } as unknown as SDKMessage);
+    await waitUntil(
+      () =>
+        harness.collector.commands.at(-1)?.length === 1 &&
+        harness.collector.commands.at(-1)?.[0]?.name === 'review',
+    );
+
+    expect(harness.collector.commands.at(-1)).toEqual([
+      { name: 'review', description: 'Review code' },
+    ]);
+  });
+
+  it('emits system notes for local_command_output, informational, and compact_boundary', async () => {
+    const harness = createHarness();
+    const handle = await startRuntime(harness);
+
+    handle.pushMessage({
+      type: 'system',
+      subtype: 'local_command_output',
+      content: '/help output',
+      uuid: 'lc-1',
+      session_id: 'sess-1',
+    } as unknown as SDKMessage);
+    handle.pushMessage({
+      type: 'system',
+      subtype: 'informational',
+      content: 'careful',
+      level: 'warning',
+      uuid: 'info-1',
+      session_id: 'sess-1',
+    } as unknown as SDKMessage);
+    handle.pushMessage({
+      type: 'system',
+      subtype: 'informational',
+      content: 'just info',
+      level: 'suggestion',
+      uuid: 'info-2',
+      session_id: 'sess-1',
+    } as unknown as SDKMessage);
+    handle.pushMessage({
+      type: 'system',
+      subtype: 'compact_boundary',
+      compact_metadata: { trigger: 'manual', pre_tokens: 10 },
+      uuid: 'cb-1',
+      session_id: 'sess-1',
+    } as unknown as SDKMessage);
+    await waitUntil(() => harness.collector.systemNotes.length === 4);
+
+    expect(harness.collector.systemNotes).toEqual([
+      { kind: 'system', id: 'lc-1', text: '/help output', level: 'info' },
+      { kind: 'system', id: 'info-1', text: 'careful', level: 'warning' },
+      { kind: 'system', id: 'info-2', text: 'just info', level: 'info' },
+      { kind: 'system', id: 'cb-1', text: '上下文已压缩', level: 'info' },
+    ]);
+  });
+
+  it('handles conversation_reset by updating the expected id and notifying the callback', async () => {
+    const harness = createHarness();
+    const handle = await startRuntime(harness);
+
+    handle.pushMessage({
+      type: 'conversation_reset',
+      new_conversation_id: 'conv-new',
+      uuid: 'cr-1',
+      session_id: 'sess-1',
+    } as unknown as SDKMessage);
+    await waitUntil(() => harness.collector.resets.length === 1);
+    expect(harness.collector.resets).toEqual(['conv-new']);
+
+    handle.pushMessage(initMessage('conv-new', 'claude-opus-4', 'default'));
+    await waitUntil(() => harness.runtime.model === 'claude-opus-4');
+
+    expect(harness.collector.errors).toEqual([]);
+    expect(harness.runtime.status).not.toBe('error');
   });
 
   it('emits normalized assistant, tool_result, and stream delta callbacks and ignores subagent/echoed content', async () => {

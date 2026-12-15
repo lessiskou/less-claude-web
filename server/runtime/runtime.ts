@@ -2,16 +2,24 @@ import type {
   PermissionResult,
   PermissionUpdate,
   SDKAssistantMessage,
+  SDKCommandsChangedMessage,
+  SDKCompactBoundaryMessage,
+  SDKConversationResetMessage,
+  SDKInformationalMessage,
+  SDKLocalCommandOutputMessage,
   SDKMessage,
   SDKPartialAssistantMessage,
   SDKResultMessage,
   SDKSystemMessage,
   SDKUserMessage,
+  SlashCommand,
 } from '@anthropic-ai/claude-agent-sdk';
 import type {
   AssistantItem,
   ManagedStatus,
   PermissionMode,
+  SlashCommandInfo,
+  SystemNoteItem,
   ToolResultItem,
   TurnResultItem,
   UserItem,
@@ -24,6 +32,7 @@ import type {
   SdkAdapter,
 } from '../sdk/adapter';
 import {
+  mapSlashCommands,
   mapStreamEvent,
   normalizeAssistantMessage,
   normalizeToolResults,
@@ -73,6 +82,9 @@ export interface RuntimeCallbacks {
   onToolResult(item: ToolResultItem): void;
   onResult(item: TurnResultItem): void;
   onError(message: string, retryable: boolean): void;
+  onCommands(commands: SlashCommandInfo[]): void;
+  onSystemNote(item: SystemNoteItem): void;
+  onConversationReset(newConversationId: string): void;
 }
 
 export interface SessionRuntimeOptions {
@@ -139,6 +151,10 @@ export class SessionRuntime {
   private suppressNextResult = false;
   private pendingPermissionCount = 0;
   private currentMessageId: string | undefined;
+  private expectedSessionId: string;
+  private terminalCommandNames: ReadonlySet<string> = new Set();
+  private rawCommands: SlashCommand[] | null = null;
+  private systemNoteSeq = 0;
 
   constructor(options: SessionRuntimeOptions) {
     this.sessionId = options.sessionId;
@@ -151,6 +167,7 @@ export class SessionRuntime {
     this.callbacks = options.callbacks;
     this.now = options.now ?? (() => Date.now());
     this.lastActivityAtValue = this.now();
+    this.expectedSessionId = options.resume ?? options.sessionId;
   }
 
   get status(): ManagedStatus {
@@ -299,6 +316,7 @@ export class SessionRuntime {
       this.runtimeActiveValue = true;
       this.inputQueue.push(buildPromptMessage(first.text, first.clientMessageId));
       this.emitState();
+      this.loadSupportedCommands(handle);
       this.iteratorTask = this.consumeIterator(handle);
     } catch (error) {
       this.handleStartFailure(error);
@@ -374,12 +392,44 @@ export class SessionRuntime {
     }
   }
 
+  private loadSupportedCommands(handle: RuntimeQueryHandle): void {
+    if (typeof handle.supportedCommands !== 'function') {
+      return;
+    }
+    let probe: Promise<SlashCommand[]>;
+    try {
+      probe = Promise.resolve(handle.supportedCommands());
+    } catch {
+      return;
+    }
+    void probe
+      .then((raw) => {
+        if (this.released) {
+          return;
+        }
+        this.rawCommands = Array.isArray(raw) ? raw : [];
+        this.emitMappedCommands();
+      })
+      .catch(() => {
+        // supportedCommands failure is non-fatal; init fallback may still supply names.
+      });
+  }
+
+  private emitMappedCommands(): void {
+    if (this.rawCommands === null) {
+      return;
+    }
+    const commands = mapSlashCommands(this.rawCommands, this.terminalCommandNames);
+    this.invoke(() => this.callbacks.onCommands(commands));
+  }
+
   private handleMessage(message: SDKMessage): void {
     switch (message.type) {
       case 'system':
-        if ((message as SDKSystemMessage).subtype === 'init') {
-          this.handleInit(message as SDKSystemMessage);
-        }
+        this.handleSystemMessage(message);
+        return;
+      case 'conversation_reset':
+        this.handleConversationReset(message as SDKConversationResetMessage);
         return;
       case 'assistant':
         this.handleAssistant(message);
@@ -398,17 +448,107 @@ export class SessionRuntime {
     }
   }
 
+  private handleSystemMessage(message: SDKMessage): void {
+    const subtype = (message as { subtype?: string }).subtype;
+    switch (subtype) {
+      case 'init':
+        this.handleInit(message as SDKSystemMessage);
+        return;
+      case 'commands_changed':
+        this.handleCommandsChanged(message as unknown as SDKCommandsChangedMessage);
+        return;
+      case 'local_command_output':
+        this.handleLocalCommandOutput(message as unknown as SDKLocalCommandOutputMessage);
+        return;
+      case 'informational':
+        this.handleInformational(message as unknown as SDKInformationalMessage);
+        return;
+      case 'compact_boundary':
+        this.handleCompactBoundary(message as unknown as SDKCompactBoundaryMessage);
+        return;
+      default:
+        return;
+    }
+  }
+
+  private handleCommandsChanged(message: SDKCommandsChangedMessage): void {
+    this.rawCommands = Array.isArray(message.commands) ? message.commands : [];
+    this.emitMappedCommands();
+  }
+
+  private handleLocalCommandOutput(message: SDKLocalCommandOutputMessage): void {
+    const item: SystemNoteItem = {
+      kind: 'system',
+      id: this.systemNoteId(message.uuid),
+      text: typeof message.content === 'string' ? message.content : '',
+      level: 'info',
+    };
+    this.invoke(() => this.callbacks.onSystemNote(item));
+  }
+
+  private handleInformational(message: SDKInformationalMessage): void {
+    const item: SystemNoteItem = {
+      kind: 'system',
+      id: this.systemNoteId(message.uuid),
+      text: typeof message.content === 'string' ? message.content : '',
+      level: message.level === 'warning' ? 'warning' : 'info',
+    };
+    this.invoke(() => this.callbacks.onSystemNote(item));
+  }
+
+  private handleCompactBoundary(message: SDKCompactBoundaryMessage): void {
+    const item: SystemNoteItem = {
+      kind: 'system',
+      id: this.systemNoteId(message.uuid),
+      text: '上下文已压缩',
+      level: 'info',
+    };
+    this.invoke(() => this.callbacks.onSystemNote(item));
+  }
+
+  private handleConversationReset(message: SDKConversationResetMessage): void {
+    const newId = message.new_conversation_id;
+    if (typeof newId !== 'string' || newId.length === 0) {
+      return;
+    }
+    this.expectedSessionId = newId;
+    this.invoke(() => this.callbacks.onConversationReset(newId));
+  }
+
+  private systemNoteId(uuid: unknown): string {
+    if (typeof uuid === 'string' && uuid.length > 0) {
+      return uuid;
+    }
+    this.systemNoteSeq += 1;
+    return `system_note:${this.sessionId}:${this.systemNoteSeq}`;
+  }
+
   private handleInit(init: SDKSystemMessage): void {
     this.modelValue = init.model;
     this.permissionModeValue = init.permissionMode;
-    if (init.session_id !== this.sessionId) {
+    const terminal = Array.isArray(init.terminal_slash_commands)
+      ? init.terminal_slash_commands.filter((name): name is string => typeof name === 'string')
+      : [];
+    this.terminalCommandNames = new Set(terminal);
+    if (init.session_id !== this.expectedSessionId) {
       this.statusValue = 'error';
       this.invoke(() =>
         this.callbacks.onError(
-          `SDK 会话 ID 不匹配：期望 ${this.sessionId}，实际 ${init.session_id}。`,
+          `SDK 会话 ID 不匹配：期望 ${this.expectedSessionId}，实际 ${init.session_id}。`,
           true,
         ),
       );
+    }
+    if (this.rawCommands !== null) {
+      this.emitMappedCommands();
+    } else if (Array.isArray(init.slash_commands) && init.slash_commands.length > 0) {
+      const fallback: SlashCommandInfo[] = init.slash_commands
+        .filter(
+          (name): name is string =>
+            typeof name === 'string' && !this.terminalCommandNames.has(name),
+        )
+        .map((name) => ({ name, description: '' }));
+      this.invoke(() => this.callbacks.onCommands(fallback));
     }
     this.emitState();
   }

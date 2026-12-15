@@ -4,6 +4,7 @@ import type {
   SDKResultMessage,
   SDKUserMessage,
   SessionMessage,
+  SlashCommand,
 } from '@anthropic-ai/claude-agent-sdk';
 import type {
   AskQuestion,
@@ -11,6 +12,7 @@ import type {
   AssistantBlock,
   AssistantItem,
   ChatItem,
+  SlashCommandInfo,
   ToolCallDetail,
   ToolResultItem,
   TurnResultItem,
@@ -151,6 +153,33 @@ function appendAssistantHistoryMessage(msg: SessionMessage, out: ChatItem[]): vo
   }
   const id = typeof msg.uuid === 'string' ? msg.uuid : '';
   out.push({ kind: 'assistant', id, blocks });
+}
+
+export function mapSlashCommands(
+  raw: SlashCommand[],
+  terminalNames: ReadonlySet<string>,
+): SlashCommandInfo[] {
+  const commands: SlashCommandInfo[] = [];
+  for (const command of raw) {
+    if (terminalNames.has(command.name)) {
+      continue;
+    }
+    const info: SlashCommandInfo = {
+      name: command.name,
+      description: command.description,
+    };
+    if (typeof command.argumentHint === 'string' && command.argumentHint.trim().length > 0) {
+      info.argumentHint = command.argumentHint;
+    }
+    const aliases = Array.isArray(command.aliases)
+      ? command.aliases.filter((alias) => typeof alias === 'string' && alias.length > 0)
+      : [];
+    if (aliases.length > 0) {
+      info.aliases = aliases;
+    }
+    commands.push(info);
+  }
+  return commands;
 }
 
 export function normalizeAssistantMessage(msg: SDKAssistantMessage): AssistantItem {

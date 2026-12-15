@@ -1045,6 +1045,122 @@ describe('RuntimeManager', () => {
     expect(h.manager.getActiveCwds()).toEqual(['C:/a', 'C:/b']);
   });
 
+  it('caches commands per session and cwd (surviving release) and emits command/system events', async () => {
+    const h = await createHarness();
+    const cwd = 'C:/Project/Cmd';
+    await h.manager.createSession({
+      sessionId: 'cmd-1',
+      cwd,
+      prompt: 'hi',
+      clientMessageId: 'c-1',
+    });
+    const handle = await waitForQuery(h.sdk, 0, 1);
+    handle.pushMessage({
+      type: 'system',
+      subtype: 'init',
+      session_id: 'cmd-1',
+      model: 'claude-opus-4',
+      permissionMode: 'default',
+      terminal_slash_commands: ['exit'],
+    } as unknown as SDKMessage);
+    await settleUntil(
+      () =>
+        h.events.some(
+          (event) =>
+            event.type === 'session_state' &&
+            event.sessionId === 'cmd-1' &&
+            event.model === 'claude-opus-4',
+        ),
+    );
+
+    handle.pushMessage({
+      type: 'system',
+      subtype: 'commands_changed',
+      commands: [
+        { name: 'review', description: 'Review code', argumentHint: '' },
+        { name: 'exit', description: 'Exit CLI', argumentHint: '' },
+      ],
+      uuid: 'cc-1',
+      session_id: 'cmd-1',
+    } as unknown as SDKMessage);
+    await settleUntil(() => h.manager.getCommands('cmd-1') !== undefined);
+    const expected = [{ name: 'review', description: 'Review code' }];
+    const lookupCwd = process.platform === 'win32' ? cwd.toLowerCase() : cwd;
+    expect(h.manager.getCommands('cmd-1')).toEqual(expected);
+    expect(h.manager.getCommandsForCwd(lookupCwd)).toEqual(expected);
+    expect(h.events).toContainEqual({
+      type: 'commands_updated',
+      sessionId: 'cmd-1',
+      commands: expected,
+    });
+
+    handle.pushMessage({
+      type: 'system',
+      subtype: 'local_command_output',
+      content: 'usage text',
+      uuid: 'lc-1',
+      session_id: 'cmd-1',
+    } as unknown as SDKMessage);
+    await settleUntil(() =>
+      h.events.some(
+        (event) => event.type === 'system_note' && event.item.id === 'lc-1',
+      ),
+    );
+    expect(h.events).toContainEqual({
+      type: 'system_note',
+      sessionId: 'cmd-1',
+      item: { kind: 'system', id: 'lc-1', text: 'usage text', level: 'info' },
+    });
+
+    handle.pushMessage(resultMessage('cmd-1', 'r-1'));
+    await settleUntil(() => h.manager.getInfo('cmd-1')?.status === 'idle');
+    expect(await h.manager.releaseForHandoff('cmd-1')).toEqual({ ok: true });
+    expect(h.manager.getInfo('cmd-1')).toBeNull();
+    expect(h.manager.getCommands('cmd-1')).toEqual(expected);
+    expect(h.manager.getCommandsForCwd(lookupCwd)).toEqual(expected);
+  });
+
+  it('tracks conversation reset aliases and resumes with the new id after release', async () => {
+    const h = await createHarness();
+    await h.manager.sendPrompt({
+      sessionId: 'sess-alias',
+      cwd: 'C:/project',
+      text: 'first',
+      clientMessageId: 'c-1',
+    });
+    const handle = await waitForQuery(h.sdk, 0, 1);
+    expect(h.manager.resolveConversationId('sess-alias')).toBe('sess-alias');
+    expect(h.manager.resolveConversationId('unknown')).toBe('unknown');
+
+    handle.pushMessage({
+      type: 'conversation_reset',
+      new_conversation_id: 'conv-new',
+      uuid: 'cr-1',
+      session_id: 'sess-alias',
+    } as unknown as SDKMessage);
+    await settleUntil(() => h.manager.resolveConversationId('sess-alias') === 'conv-new');
+    expect(h.events).toContainEqual({
+      type: 'conversation_reset',
+      sessionId: 'sess-alias',
+      newConversationId: 'conv-new',
+    });
+
+    handle.pushMessage(resultMessage('sess-alias', 'r-1'));
+    await settleUntil(() => h.manager.getInfo('sess-alias')?.status === 'idle');
+    expect(await h.manager.releaseForHandoff('sess-alias')).toEqual({ ok: true });
+
+    await h.manager.sendPrompt({
+      sessionId: 'sess-alias',
+      cwd: 'C:/project',
+      text: 'second',
+      clientMessageId: 'c-2',
+    });
+    await waitForQuery(h.sdk, 1, 1);
+    const options = h.sdk.inputs[1]!.options;
+    expect(options.resume).toBe('conv-new');
+    expect(options.sessionId).toBeUndefined();
+  });
+
   it('releases every runtime including busy ones and clears timers on shutdown', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));

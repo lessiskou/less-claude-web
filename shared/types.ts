@@ -45,6 +45,12 @@ export interface SessionStats {
   toolCalls: number;
 }
 export interface HistoryPage { items: ChatItem[]; offset: number; total: number; hasMore: boolean; stats: SessionStats }
+export interface SlashCommandInfo {
+  name: string;
+  description: string;
+  argumentHint?: string;
+  aliases?: string[];
+}
 
 export type ToolCallDetail =
   | { kind: 'bash'; command: string; description?: string }
@@ -95,6 +101,9 @@ export type ServerEvent =
   | { type: 'question_request'; sessionId: string; request: QuestionRequest }
   | { type: 'permission_resolved'; sessionId: string; requestId: string; outcome: PermissionOutcome }
   | { type: 'result'; sessionId: string; item: TurnResultItem }
+  | { type: 'commands_updated'; sessionId: string; commands: SlashCommandInfo[] }
+  | { type: 'system_note'; sessionId: string; item: SystemNoteItem }
+  | { type: 'conversation_reset'; sessionId: string; newConversationId: string }
   | { type: 'error'; sessionId?: string; message: string; code?: 'handoff_blocked'|'runtime_error'|'unknown_session'|'bad_request' }
   | { type: 'sessions_updated'; sessions: SessionSummary[]; projects: ProjectGroup[] };
 

@@ -1,0 +1,2482 @@
+# Review package: f8af8b5..cfcf974
+
+## Commits
+commit cfcf97431647b07edddc29ee062dadc251eec5c14ec97b20c91ad9ae05ec4fe4
+Author: lessiskou <109149281+lessiskou@users.noreply.github.com>
+Date:   Tue Dec 15 13:46:06 2026 +0800
+
+    feat: 对话区、流式消息与输入队列
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+## Files changed
+ web/src/App.tsx                           | 181 ++++++----
+ web/src/components/Composer.test.tsx      | 174 +++++++++
+ web/src/components/Composer.tsx           | 336 ++++++++++++++++++
+ web/src/components/MessageList.test.tsx   | 186 ++++++++++
+ web/src/components/MessageList.tsx        | 495 ++++++++++++++++++++++++++
+ web/src/components/SessionHeader.test.tsx | 178 ++++++++++
+ web/src/components/SessionHeader.tsx      | 571 ++++++++++++++++++++++++++++++
+ web/src/components/ToolCard.tsx           | 176 +++++++++
+ 8 files changed, 2233 insertions(+), 64 deletions(-)
+
+## Diff
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+index e15ce4a..6dd911f 100644
+--- a/web/src/App.tsx
++++ b/web/src/App.tsx
+@@ -1,17 +1,20 @@
+ import { useEffect, useRef, useState } from 'react';
+-import type { SessionSummary } from '../../shared/types';
++import { HISTORY_PAGE_SIZE, type SessionSummary } from '../../shared/types';
+ import { fetchBootstrap, fetchDirs, fetchMessages } from './api';
+ import { useAppStore, type AppStoreState } from './store';
+ import { WsClient } from './ws';
++import Composer from './components/Composer';
+ import EmptyState from './components/EmptyState';
++import MessageList from './components/MessageList';
+ import NewSessionDialog, { type CreateSessionInput } from './components/NewSessionDialog';
++import SessionHeader from './components/SessionHeader';
+ import Sidebar from './components/Sidebar';
+ 
+ const SCOPE_STORAGE_KEY = 'lcw.scope';
+ 
+ interface StoredScope {
+   showInternal: boolean;
+   showArchived: boolean;
+ }
+ 
+ /** 浏览器范围偏好持久化（服务端状态不保存 UI 范围）。损坏时回退默认。 */
+@@ -54,22 +57,28 @@ function baseName(cwd: string): string {
+   return parts.length > 0 ? parts[parts.length - 1]! : cwd;
+ }
+ 
+ export default function App() {
+   const sessions = useAppStore((state) => state.sessions);
+   const projects = useAppStore((state) => state.projects);
+   const selectedSessionId = useAppStore((state) => state.selectedSessionId);
+   const filter = useAppStore((state) => state.filter);
+   const showInternal = useAppStore((state) => state.showInternal);
+   const showArchived = useAppStore((state) => state.showArchived);
++  const messages = useAppStore((state) => state.messages);
++  const streaming = useAppStore((state) => state.streaming);
++  const history = useAppStore((state) => state.history);
++  const externalConfirmed = useAppStore((state) => state.externalConfirmed);
++  const connection = useAppStore((state) => state.connection);
+ 
+   const [dialogOpen, setDialogOpen] = useState(false);
++  const [loadingEarlier, setLoadingEarlier] = useState(false);
+   const wsRef = useRef<WsClient | null>(null);
+ 
+   useEffect(() => {
+     const initial = loadScope();
+     useAppStore.getState().setScope(initial.showInternal, initial.showArchived);
+ 
+     const client = new WsClient({
+       onEvent: (event) => {
+         useAppStore.getState().applyEvent(event);
+       },
+@@ -113,22 +122,84 @@ export default function App() {
+     });
+     wsRef.current = client;
+     client.connect();
+ 
+     return () => {
+       client.close();
+       wsRef.current = null;
+     };
+   }, []);
+ 
++  /** 与 WS open 处理同序：先订阅（拿到实时事件）再拉历史并合并，直播消息不被覆盖。 */
++  const loadSession = (sessionId: string): void => {
++    wsRef.current?.send({ type: 'subscribe', sessionId });
++    void (async () => {
++      try {
++        const page = await fetchMessages(sessionId);
++        useAppStore.getState().mergeHistory(sessionId, page);
++      } catch {
++        // 会话可能尚无历史（新建中或空会话）。
++      }
++    })();
++  };
++
+   const handleSelect = (sessionId: string): void => {
+     useAppStore.getState().selectSession(sessionId);
++    loadSession(sessionId);
++  };
++
++  const handleLoadEarlier = (): void => {
++    const state = useAppStore.getState();
++    const sessionId = state.selectedSessionId;
++    if (sessionId === null || loadingEarlier) {
++      return;
++    }
++    const entry = state.history[sessionId];
++    if (entry === undefined || !entry.hasMore) {
++      return;
++    }
++    const offset = Math.max(0, entry.offset - HISTORY_PAGE_SIZE);
++    setLoadingEarlier(true);
++    void (async () => {
++      try {
++        const page = await fetchMessages(sessionId, { limit: HISTORY_PAGE_SIZE, offset });
++        useAppStore.getState().prependHistory(sessionId, page);
++      } catch {
++        // 保留 hasMore，按钮可重试。
++      } finally {
++        setLoadingEarlier(false);
++      }
++    })();
++  };
++
++  const handleSend = (text: string, clientMessageId: string): void => {
++    const sessionId = useAppStore.getState().selectedSessionId;
++    if (sessionId === null) {
++      return;
++    }
++    wsRef.current?.send({ type: 'prompt', sessionId, text, clientMessageId });
++  };
++
++  const handleInterrupt = (): void => {
++    const sessionId = useAppStore.getState().selectedSessionId;
++    if (sessionId === null) {
++      return;
++    }
++    wsRef.current?.send({ type: 'interrupt', sessionId });
++  };
++
++  const handleExternalConfirm = (): void => {
++    const sessionId = useAppStore.getState().selectedSessionId;
++    if (sessionId === null) {
++      return;
++    }
++    useAppStore.getState().confirmExternal(sessionId);
+   };
+ 
+   const handleFilterChange = (patch: Partial<AppStoreState['filter']>): void => {
+     useAppStore.getState().setFilter(patch);
+   };
+ 
+   const handleScopeChange = (nextInternal: boolean, nextArchived: boolean): void => {
+     useAppStore.getState().setScope(nextInternal, nextArchived);
+     saveScope({ showInternal: nextInternal, showArchived: nextArchived });
+     wsRef.current?.send({
+@@ -179,20 +250,21 @@ export default function App() {
+       nextProjects.unshift({
+         key: input.cwd,
+         name: baseName(input.cwd),
+         cwd: input.cwd,
+         sessions: [summary],
+       });
+     }
+     state.applySessions([summary, ...state.sessions], nextProjects);
+     state.selectSession(input.sessionId);
+     wsRef.current?.send({ type: 'create_session', ...input });
++    loadSession(input.sessionId);
+     setDialogOpen(false);
+   };
+ 
+   const openDialog = (): void => setDialogOpen(true);
+   const selected = selectedSessionId
+     ? sessions.find((item) => item.sessionId === selectedSessionId)
+     : undefined;
+ 
+   const waitingCount = sessions.filter((item) => item.status === 'waiting_permission').length;
+ 
+@@ -211,94 +283,75 @@ export default function App() {
+         onSelect={handleSelect}
+         onNewSession={openDialog}
+         onRefreshSessions={handleRefreshSessions}
+         onFilterChange={handleFilterChange}
+         onScopeChange={handleScopeChange}
+         onEnableNotifications={handleEnableNotifications}
+       />
+ 
+       {/* 中栏：会话头 + 消息流 + 输入区 */}
+       <main className="pane">
+-        <header className="pane-head">
+-          <span
+-            className={
+-              selected === undefined
+-                ? 'status-dot is-idle'
+-                : selected.status === 'running'
+-                  ? 'status-dot is-running'
+-                  : selected.status === 'waiting_permission'
+-                    ? 'status-dot is-waiting'
+-                    : selected.status === 'error'
+-                      ? 'status-dot is-error'
+-                      : selected.status === 'external'
+-                        ? 'status-dot'
+-                        : 'status-dot is-idle'
+-            }
+-            style={
+-              selected?.status === 'external'
+-                ? { background: 'transparent', border: '1.5px solid var(--muted)' }
+-                : undefined
+-            }
++        {selected !== undefined ? (
++          <SessionHeader
++            session={selected}
++            onSetModel={(model) => {
++              wsRef.current?.send({ type: 'set_model', sessionId: selected.sessionId, model });
++            }}
++            onSetPermissionMode={(mode) => {
++              wsRef.current?.send({
++                type: 'set_permission_mode',
++                sessionId: selected.sessionId,
++                mode,
++              });
++            }}
++            onReleaseForHandoff={() => {
++              wsRef.current?.send({ type: 'release_session', sessionId: selected.sessionId });
++            }}
+           />
+-          <span className="font-medium">
+-            {selected === undefined ? '未选择会话' : selected.title}
+-          </span>
+-          {selected?.cwd !== undefined && (
+-            <span className="mono truncate text-[12px]" style={{ color: 'var(--faint)' }}>
+-              {selected.cwd}
+-            </span>
+-          )}
+-          {selected === undefined && (
++        ) : (
++          <header className="pane-head">
++            <span className="status-dot is-idle" />
++            <span className="font-medium">未选择会话</span>
+             <span className="mono text-[12px]" style={{ color: 'var(--faint)' }}>
+               路径 · 模型 · 权限模式
+             </span>
+-          )}
+-        </header>
++          </header>
++        )}
+ 
+         {selectedSessionId === null ? (
+           <EmptyState sessions={sessions} onSelect={handleSelect} onNewSession={openDialog} />
+         ) : (
+-          <div
+-            className="pane-body flex flex-col items-center justify-center gap-2 text-center"
+-            style={{ color: 'var(--muted)' }}
+-          >
+-            <p>会话已选择。</p>
+-            <p className="text-[13px]" style={{ color: 'var(--faint)' }}>
+-              消息流（用户 / 助手 / 工具卡 / 权限卡）将在这里显示。
+-            </p>
+-          </div>
++          <>
++            <MessageList
++              sessionId={selectedSessionId}
++              items={messages[selectedSessionId] ?? []}
++              streaming={streaming[selectedSessionId] ?? null}
++              loadingEarlier={loadingEarlier}
++              hasMore={history[selectedSessionId]?.hasMore ?? false}
++              onLoadEarlier={handleLoadEarlier}
++            />
++            {/* Task 14 插入点：权限请求 / 问题卡片（PendingRequests）。 */}
++          </>
+         )}
+ 
+-        <footer className="pane-foot flex items-end gap-2">
+-          <textarea
+-            rows={2}
+-            placeholder="输入消息，Enter 发送，Shift+Enter 换行"
+-            aria-label="消息输入框"
+-            className="w-full resize-none rounded px-2 py-1 text-[13px]"
+-            style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--line)' }}
++        <footer className="pane-foot">
++          <Composer
++            session={selected ?? null}
++            disabled={connection !== 'open'}
++            queuedCount={selected?.queuedCount ?? 0}
++            externalConfirmed={
++              selected !== undefined && externalConfirmed[selected.sessionId] === true
++            }
++            onSend={handleSend}
++            onInterrupt={handleInterrupt}
++            onExternalConfirm={handleExternalConfirm}
+           />
+-          <button
+-            type="button"
+-            disabled
+-            className="rounded px-3 py-1 text-[13px]"
+-            style={{ background: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--line-strong)' }}
+-          >
+-            发送
+-          </button>
+-          <button
+-            type="button"
+-            disabled
+-            className="rounded px-3 py-1 text-[13px]"
+-            style={{ background: 'transparent', color: 'var(--muted)', border: '1px solid var(--line)' }}
+-          >
+-            打断
+-          </button>
+         </footer>
+       </main>
+ 
+       {/* 右栏：文件树 + 预览 */}
+       <aside className="pane pane-files">
+         <header className="pane-head">文件树</header>
+         <div className="pane-body flex flex-col gap-3" style={{ fontSize: 13 }}>
+           <div className="flex flex-col gap-2">
+             <div className="placeholder-line" style={{ width: '60%' }} />
+             <div className="placeholder-line" style={{ width: '80%' }} />
+diff --git a/web/src/components/Composer.test.tsx b/web/src/components/Composer.test.tsx
+new file mode 100644
+index 0000000..ae8f722
+--- /dev/null
++++ b/web/src/components/Composer.test.tsx
+@@ -0,0 +1,174 @@
++import { describe, expect, it, vi } from 'vitest';
++import { fireEvent, render, screen } from '@testing-library/react';
++import userEvent from '@testing-library/user-event';
++import type { SessionSummary } from '../../../shared/types';
++import Composer from './Composer';
++
++function session(overrides: Partial<SessionSummary> = {}): SessionSummary {
++  return {
++    sessionId: 's1',
++    title: '会话 s1',
++    lastModified: Date.now(),
++    source: 'web',
++    status: 'idle',
++    runtimeActive: false,
++    queuedCount: 0,
++    ...overrides,
++  };
++}
++
++const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
++
++function baseProps() {
++  return {
++    session: session(),
++    disabled: false,
++    queuedCount: 0,
++    externalConfirmed: false,
++    onSend: vi.fn<(text: string, clientMessageId: string) => void>(),
++    onInterrupt: vi.fn<() => void>(),
++    onExternalConfirm: vi.fn<() => void>(),
++  };
++}
++
++function textarea(): HTMLTextAreaElement {
++  return screen.getByLabelText('消息输入框') as HTMLTextAreaElement;
++}
++
++describe('Composer', () => {
++  it('Enter 发送裁剪后的文本与 UUID clientMessageId', () => {
++    const props = baseProps();
++    render(<Composer {...props} />);
++    const el = textarea();
++    el.focus();
++    fireEvent.change(el, { target: { value: '  你好，世界  ' } });
++    fireEvent.keyDown(el, { key: 'Enter' });
++
++    expect(props.onSend).toHaveBeenCalledTimes(1);
++    const [text, clientMessageId] = props.onSend.mock.calls[0]!;
++    expect(text).toBe('你好，世界');
++    expect(clientMessageId).toMatch(UUID_RE);
++  });
++
++  it('Shift+Enter 不发送', () => {
++    const props = baseProps();
++    render(<Composer {...props} />);
++    const el = textarea();
++    el.focus();
++    fireEvent.change(el, { target: { value: '多行' } });
++    fireEvent.keyDown(el, { key: 'Enter', shiftKey: true });
++
++    expect(props.onSend).not.toHaveBeenCalled();
++  });
++
++  it('IME 组字中的 Enter（isComposing）不发送', () => {
++    const props = baseProps();
++    render(<Composer {...props} />);
++    const el = textarea();
++    el.focus();
++    fireEvent.change(el, { target: { value: '拼' } });
++    fireEvent.keyDown(el, { key: 'Enter', isComposing: true });
++
++    expect(props.onSend).not.toHaveBeenCalled();
++  });
++
++  it('纯空白不发送', () => {
++    const props = baseProps();
++    render(<Composer {...props} />);
++    const el = textarea();
++    el.focus();
++    fireEvent.change(el, { target: { value: '   \n  ' } });
++    fireEvent.keyDown(el, { key: 'Enter' });
++
++    expect(props.onSend).not.toHaveBeenCalled();
++  });
++
++  it('运行中显示排队提示，打断按钮触发 onInterrupt', async () => {
++    const user = userEvent.setup();
++    const props = baseProps();
++    props.session = session({ status: 'running' });
++    props.queuedCount = 2;
++    render(<Composer {...props} />);
++
++    expect(screen.getByText('当前回合结束后发送')).toBeTruthy();
++    expect(screen.getByRole('button', { name: '已排队' })).toBeTruthy();
++
++    await user.click(screen.getByRole('button', { name: '打断' }));
++    expect(props.onInterrupt).toHaveBeenCalledTimes(1);
++  });
++
++  it('等待审批同样显示排队提示与打断', () => {
++    const props = baseProps();
++    props.session = session({ status: 'waiting_permission' });
++    render(<Composer {...props} />);
++
++    expect(screen.getByText('当前回合结束后发送')).toBeTruthy();
++    expect(screen.getByRole('button', { name: '打断' })).toBeTruthy();
++  });
++
++  it('error 状态显示恢复会话按钮：聚焦输入框且不发送', async () => {
++    const user = userEvent.setup();
++    const props = baseProps();
++    props.session = session({ status: 'error' });
++    render(<Composer {...props} />);
++
++    const recover = screen.getByRole('button', { name: '恢复会话' });
++    expect(recover).toBeTruthy();
++    await user.click(recover);
++
++    expect(props.onSend).not.toHaveBeenCalled();
++    expect(document.activeElement).toBe(textarea());
++  });
++
++  it('外部会话首次发送弹出警告，确认后才 onExternalConfirm + onSend', async () => {
++    const user = userEvent.setup();
++    const props = baseProps();
++    props.session = session({ source: 'external', status: 'external' });
++    render(<Composer {...props} />);
++
++    const el = textarea();
++    await user.type(el, '继续任务');
++    await user.keyboard('{Enter}');
++
++    expect(props.onSend).not.toHaveBeenCalled();
++    expect(screen.getByText(/该会话可能仍在终端运行，同时续写可能导致记录丢消息。/)).toBeTruthy();
++
++    await user.click(screen.getByRole('button', { name: '确认发送' }));
++    expect(props.onExternalConfirm).toHaveBeenCalledTimes(1);
++    expect(props.onSend).toHaveBeenCalledTimes(1);
++    expect(props.onSend.mock.calls[0]![0]).toBe('继续任务');
++  });
++
++  it('外部会话警告点取消：既不确认也不发送', async () => {
++    const user = userEvent.setup();
++    const props = baseProps();
++    props.session = session({ source: 'external', status: 'external' });
++    render(<Composer {...props} />);
++
++    const el = textarea();
++    await user.type(el, '继续任务');
++    await user.keyboard('{Enter}');
++    expect(screen.getByRole('dialog')).toBeTruthy();
++
++    await user.click(screen.getByRole('button', { name: '取消' }));
++    expect(props.onExternalConfirm).not.toHaveBeenCalled();
++    expect(props.onSend).not.toHaveBeenCalled();
++    expect(screen.queryByRole('dialog')).toBeNull();
++  });
++
++  it('externalConfirmed 后直接发送，不再弹警告', async () => {
++    const user = userEvent.setup();
++    const props = baseProps();
++    props.session = session({ source: 'external', status: 'external' });
++    props.externalConfirmed = true;
++    render(<Composer {...props} />);
++
++    const el = textarea();
++    await user.type(el, '第二条');
++    await user.keyboard('{Enter}');
++
++    expect(props.onExternalConfirm).not.toHaveBeenCalled();
++    expect(props.onSend).toHaveBeenCalledTimes(1);
++    expect(screen.queryByRole('dialog')).toBeNull();
++  });
++});
+diff --git a/web/src/components/Composer.tsx b/web/src/components/Composer.tsx
+new file mode 100644
+index 0000000..ccb20a4
+--- /dev/null
++++ b/web/src/components/Composer.tsx
+@@ -0,0 +1,336 @@
++import {
++  useEffect,
++  useRef,
++  useState,
++  type CSSProperties,
++  type KeyboardEvent as ReactKeyboardEvent,
++} from 'react';
++import type { SessionSummary } from '../../../shared/types';
++
++export interface ComposerProps {
++  session: SessionSummary | null;
++  disabled: boolean;
++  queuedCount: number;
++  externalConfirmed: boolean;
++  generateId?: () => string; // defaults crypto.randomUUID; injected in tests
++  onSend(text: string, clientMessageId: string): void;
++  onInterrupt(): void;
++  onExternalConfirm(): void; // marks the external session warning as accepted
++}
++
++function defaultGenerateId(): string {
++  return crypto.randomUUID();
++}
++
++const TEXTAREA_STYLE: CSSProperties = {
++  background: 'var(--bg)',
++  color: 'var(--text)',
++  border: '1px solid var(--line)',
++  borderRadius: 4,
++  padding: '6px 8px',
++  fontSize: 13,
++  lineHeight: 1.55,
++  fontFamily: 'inherit',
++  resize: 'none',
++  minHeight: 34,
++  maxHeight: 180,
++};
++
++const buttonBase: CSSProperties = {
++  borderRadius: 4,
++  padding: '6px 12px',
++  fontSize: 13,
++  cursor: 'pointer',
++  border: '1px solid var(--line)',
++};
++
++/** 输入区：排队状态、打断、错误恢复与外部会话首条警告。 */
++export default function Composer({
++  session,
++  disabled,
++  queuedCount,
++  externalConfirmed,
++  generateId = defaultGenerateId,
++  onSend,
++  onInterrupt,
++  onExternalConfirm,
++}: ComposerProps) {
++  const [text, setText] = useState('');
++  const [warningOpen, setWarningOpen] = useState(false);
++  const pendingTextRef = useRef<string | null>(null);
++  const textareaRef = useRef<HTMLTextAreaElement>(null);
++
++  const status = session?.status;
++  const busy = status === 'running' || status === 'waiting_permission';
++  const isError = status === 'error';
++  const needsExternalConfirm =
++    session !== null && session.source === 'external' && !externalConfirmed;
++  const canType = !disabled && session !== null;
++
++  // 文本变化时自动增高（上限 180px）。
++  useEffect(() => {
++    const element = textareaRef.current;
++    if (element === null) {
++      return;
++    }
++    element.style.height = 'auto';
++    const next = Math.min(element.scrollHeight, 180);
++    element.style.height = `${Math.max(next, 34)}px`;
++  }, [text]);
++
++  const sendDraft = (draft: string): void => {
++    const trimmed = draft.trim();
++    if (trimmed.length === 0 || session === null || disabled) {
++      return;
++    }
++    if (needsExternalConfirm) {
++      pendingTextRef.current = trimmed;
++      setWarningOpen(true);
++      return;
++    }
++    setText('');
++    onSend(trimmed, generateId());
++  };
++
++  const handleKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
++    if (event.key !== 'Enter' || event.shiftKey) {
++      return;
++    }
++    // 中文等输入法组字中的 Enter 用于上屏，不发送。
++    if (event.nativeEvent.isComposing) {
++      return;
++    }
++    if (warningOpen) {
++      event.preventDefault();
++      return;
++    }
++    event.preventDefault();
++    sendDraft(event.currentTarget.value);
++  };
++
++  const handleRecover = (): void => {
++    const element = textareaRef.current;
++    if (element !== null) {
++      element.focus();
++    }
++    // 不自动发送：新消息会以 resume 重建运行时，由用户自己决定内容。
++  };
++
++  const handleConfirmExternal = (): void => {
++    const draft = pendingTextRef.current;
++    pendingTextRef.current = null;
++    setWarningOpen(false);
++    onExternalConfirm();
++    if (draft !== null && draft.trim().length > 0) {
++      setText('');
++      onSend(draft.trim(), generateId());
++    }
++  };
++
++  const handleCancelExternal = (): void => {
++    pendingTextRef.current = null;
++    setWarningOpen(false);
++  };
++
++  const sendDisabled = disabled || session === null || text.trim().length === 0;
++
++  return (
++    <>
++      <div
++        style={{
++          display: 'flex',
++          flexDirection: 'column',
++          gap: 8,
++          width: '100%',
++        }}
++      >
++        {isError && (
++          <div
++            role="alert"
++            style={{
++              border: '1px solid var(--err)',
++              background: 'rgba(224, 108, 117, 0.10)',
++              borderRadius: 4,
++              padding: '6px 10px',
++              display: 'flex',
++              alignItems: 'center',
++              gap: 10,
++              fontSize: 12,
++              color: 'var(--err)',
++            }}
++          >
++            <span className="min-w-0 flex-1">
++              会话出错。输入新消息将以 resume 重建运行时并恢复会话。
++            </span>
++            <button
++              type="button"
++              onClick={handleRecover}
++              style={{
++                ...buttonBase,
++                flex: 'none',
++                background: 'transparent',
++                borderColor: 'var(--err)',
++                color: 'var(--err)',
++              }}
++            >
++              恢复会话
++            </button>
++          </div>
++        )}
++
++        {busy && (
++          <div
++            style={{
++              display: 'flex',
++              alignItems: 'center',
++              gap: 8,
++              fontSize: 11.5,
++              color: 'var(--warn)',
++            }}
++          >
++            <span>当前回合结束后发送</span>
++            {queuedCount > 0 && (
++              <span style={{ color: 'var(--faint)' }}>已排队 {queuedCount} 条</span>
++            )}
++          </div>
++        )}
++
++        <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8 }}>
++          <textarea
++            ref={textareaRef}
++            rows={1}
++            value={text}
++            disabled={!canType}
++            aria-label="消息输入框"
++            placeholder={
++              session === null
++                ? '选择一个会话后输入消息'
++                : '输入消息，Enter 发送，Shift+Enter 换行'
++            }
++            onChange={(event) => setText(event.target.value)}
++            onKeyDown={handleKeyDown}
++            style={{
++              ...TEXTAREA_STYLE,
++              flex: 1,
++              minHeight: 34,
++              color: canType ? 'var(--text)' : 'var(--faint)',
++            }}
++          />
++          <button
++            type="button"
++            disabled={sendDisabled}
++            onClick={() => sendDraft(text)}
++            style={{
++              ...buttonBase,
++              flex: 'none',
++              background: busy ? 'var(--raised)' : 'var(--accent-soft)',
++              borderColor: busy ? 'var(--line-strong)' : 'var(--line-strong)',
++              color: busy ? 'var(--warn)' : sendDisabled ? 'var(--faint)' : 'var(--accent)',
++              cursor: sendDisabled ? 'default' : 'pointer',
++            }}
++          >
++            {busy ? '已排队' : '发送'}
++          </button>
++          {busy && (
++            <button
++              type="button"
++              onClick={onInterrupt}
++              style={{
++                ...buttonBase,
++                flex: 'none',
++                background: 'transparent',
++                color: 'var(--muted)',
++              }}
++            >
++              打断
++            </button>
++          )}
++        </div>
++      </div>
++
++      {warningOpen && (
++        <div
++          onMouseDown={(event) => {
++            if (event.target === event.currentTarget) {
++              handleCancelExternal();
++            }
++          }}
++          style={{
++            position: 'fixed',
++            inset: 0,
++            zIndex: 40,
++            display: 'flex',
++            alignItems: 'center',
++            justifyContent: 'center',
++            padding: 16,
++            background: 'rgba(4, 7, 12, 0.66)',
++          }}
++        >
++          <div
++            role="dialog"
++            aria-modal="true"
++            aria-labelledby="external-warning-title"
++            onMouseDown={(event) => event.stopPropagation()}
++            style={{
++              width: 'min(460px, 100%)',
++              background: 'var(--panel)',
++              border: '1px solid var(--line-strong)',
++              borderRadius: 6,
++              overflow: 'hidden',
++            }}
++          >
++            <header
++              style={{
++                padding: '10px 14px',
++                background: 'var(--raised)',
++                borderBottom: '1px solid var(--line)',
++              }}
++            >
++              <h2
++                id="external-warning-title"
++                style={{ margin: 0, fontSize: 14, fontWeight: 600, color: 'var(--warn)' }}
++              >
++                外部会话警告
++              </h2>
++            </header>
++            <div style={{ padding: '12px 14px', fontSize: 13, color: 'var(--text)' }}>
++              该会话可能仍在终端运行，同时续写可能导致记录丢消息。
++            </div>
++            <footer
++              className="flex justify-end gap-2"
++              style={{
++                padding: '10px 14px',
++                background: 'var(--raised)',
++                borderTop: '1px solid var(--line)',
++              }}
++            >
++              <button
++                type="button"
++                onClick={handleCancelExternal}
++                style={{
++                  ...buttonBase,
++                  background: 'transparent',
++                  color: 'var(--muted)',
++                }}
++              >
++                取消
++              </button>
++              <button
++                type="button"
++                onClick={handleConfirmExternal}
++                style={{
++                  ...buttonBase,
++                  background: 'var(--accent-soft)',
++                  borderColor: 'var(--line-strong)',
++                  color: 'var(--accent)',
++                }}
++              >
++                确认发送
++              </button>
++            </footer>
++          </div>
++        </div>
++      )}
++    </>
++  );
++}
+diff --git a/web/src/components/MessageList.test.tsx b/web/src/components/MessageList.test.tsx
+new file mode 100644
+index 0000000..ab4a999
+--- /dev/null
++++ b/web/src/components/MessageList.test.tsx
+@@ -0,0 +1,186 @@
++import { describe, expect, it, vi } from 'vitest';
++import { render, screen } from '@testing-library/react';
++import userEvent from '@testing-library/user-event';
++import type {
++  AssistantBlock,
++  AssistantItem,
++  ChatItem,
++  ToolResultItem,
++} from '../../../shared/types';
++import MessageList from './MessageList';
++
++function assistant(id: string, blocks: AssistantBlock[]): AssistantItem {
++  return { kind: 'assistant', id, blocks };
++}
++
++function toolResult(id: string, toolUseId: string, content: string): ToolResultItem {
++  return { kind: 'tool_result', id, toolUseId, content, isError: false, truncated: false };
++}
++
++const baseProps = {
++  sessionId: 's1',
++  streaming: null,
++  loadingEarlier: false,
++  hasMore: false,
++  onLoadEarlier: vi.fn(),
++};
++
++describe('MessageList', () => {
++  it('渲染助手 markdown（粗体）与链接新标签打开', () => {
++    const items: ChatItem[] = [
++      assistant('a1', [
++        { type: 'text', text: '这是 **粗体** 文本与 [文档](https://example.com/docs)。' },
++      ]),
++    ];
++    const { container } = render(<MessageList {...baseProps} items={items} />);
++
++    const strong = container.querySelector('strong');
++    expect(strong).not.toBeNull();
++    expect(strong?.textContent).toContain('粗体');
++
++    const link = container.querySelector('a');
++    expect(link).not.toBeNull();
++    expect(link?.getAttribute('href')).toBe('https://example.com/docs');
++    expect(link?.getAttribute('target')).toBe('_blank');
++    expect(link?.getAttribute('rel')).toContain('noopener');
++    expect(link?.getAttribute('rel')).toContain('noreferrer');
++  });
++
++  it('思考内容默认折叠，点击摘要后可见', async () => {
++    const user = userEvent.setup();
++    const items: ChatItem[] = [
++      assistant('a1', [
++        { type: 'thinking', text: '先分析目录结构再决定命令' },
++        { type: 'text', text: '完成' },
++      ]),
++    ];
++    render(<MessageList {...baseProps} items={items} />);
++
++    const details = screen.getByText('先分析目录结构再决定命令').closest('details');
++    expect(details).not.toBeNull();
++    expect((details as HTMLDetailsElement).open).toBe(false);
++
++    await user.click(screen.getByText(/思考/));
++    expect((details as HTMLDetailsElement).open).toBe(true);
++  });
++
++  it('工具卡与结果配对：头部显示命令，展开后出现结果', async () => {
++    const user = userEvent.setup();
++    const items: ChatItem[] = [
++      assistant('a1', [
++        { type: 'tool_use', toolUseId: 't1', name: 'Bash', input: { command: 'ls -la' } },
++      ]),
++      toolResult('r1', 't1', 'total 2\npackage.json'),
++    ];
++    render(<MessageList {...baseProps} items={items} />);
++
++    // 头部一行摘要：命令可见。
++    expect(screen.getByText(/ls -la/)).toBeTruthy();
++    // 结果默认收起。
++    expect(screen.queryByText(/total 2/)).toBeNull();
++
++    await user.click(screen.getByRole('button', { name: /详情|展开|收起/ }));
++    expect(screen.getByText(/total 2/)).toBeTruthy();
++  });
++
++  it('未配对的工具结果显示为独立小卡', () => {
++    const items: ChatItem[] = [toolResult('r2', 'missing-use', '孤立的工具结果')];
++    render(<MessageList {...baseProps} items={items} />);
++
++    expect(screen.getByText('工具结果')).toBeTruthy();
++    expect(screen.getByText(/孤立的工具结果/)).toBeTruthy();
++  });
++
++  it('系统错误备注可见', () => {
++    const items: ChatItem[] = [
++      { kind: 'system', id: 'sys1', text: '运行时崩溃，请重试', level: 'error' },
++    ];
++    render(<MessageList {...baseProps} items={items} />);
++
++    expect(screen.getByText(/运行时崩溃，请重试/)).toBeTruthy();
++  });
++
++  it('回合结果显示耗时 / 费用 / 轮次', () => {
++    const items: ChatItem[] = [
++      {
++        kind: 'turn_result',
++        id: 'turn1',
++        subtype: 'success',
++        durationMs: 1200,
++        costUsd: 0.01,
++        numTurns: 3,
++      },
++    ];
++    render(<MessageList {...baseProps} items={items} />);
++
++    expect(screen.getByText(/耗时/)).toBeTruthy();
++    expect(screen.getByText(/\$0\.0100/)).toBeTruthy();
++    expect(screen.getByText(/1\.2s/)).toBeTruthy();
++    expect(screen.getByText(/轮次/)).toBeTruthy();
++  });
++
++  it('被中断的回合显示“已打断”', () => {
++    const items: ChatItem[] = [
++      {
++        kind: 'turn_result',
++        id: 'turn2',
++        subtype: 'interrupted',
++        durationMs: 500,
++        costUsd: 0,
++        numTurns: 1,
++      },
++    ];
++    render(<MessageList {...baseProps} items={items} />);
++
++    expect(screen.getByText(/已打断/)).toBeTruthy();
++  });
++
++  it('hasMore 时点击“加载更早”回调', async () => {
++    const user = userEvent.setup();
++    const onLoadEarlier = vi.fn();
++    render(
++      <MessageList
++        {...baseProps}
++        items={[]}
++        hasMore
++        loadingEarlier={false}
++        onLoadEarlier={onLoadEarlier}
++      />,
++    );
++
++    const button = screen.getByRole('button', { name: '加载更早' });
++    await user.click(button);
++    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
++  });
++
++  it('未知/畸形条目不渲染也不抛错', () => {
++    const items = [
++      { kind: 'mystery', id: 'x1' },
++      { kind: 'user', id: 'u1' }, // 缺 text
++      null,
++      undefined,
++      42,
++    ] as unknown as ChatItem[];
++
++    expect(() => render(<MessageList {...baseProps} items={items} />)).not.toThrow();
++  });
++
++  it('渲染流式中的助手块', () => {
++    render(
++      <MessageList
++        {...baseProps}
++        items={[]}
++        streaming={{
++          messageId: 'm1',
++          blocks: [
++            { type: 'text', text: '流式输出的 **内容**' },
++            { type: 'thinking', text: '流式思考' },
++          ],
++        }}
++      />,
++    );
++
++    expect(screen.getByText('内容')).toBeTruthy();
++    expect(screen.getByText(/流式思考/)).toBeTruthy();
++  });
++});
+diff --git a/web/src/components/MessageList.tsx b/web/src/components/MessageList.tsx
+new file mode 100644
+index 0000000..7ad4d28
+--- /dev/null
++++ b/web/src/components/MessageList.tsx
+@@ -0,0 +1,495 @@
++import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
++import ReactMarkdown from 'react-markdown';
++import remarkGfm from 'remark-gfm';
++import type { Components } from 'react-markdown';
++import type {
++  AssistantBlock,
++  ChatItem,
++  SystemNoteItem,
++  ToolResultItem,
++  TurnResultItem,
++} from '../../../shared/types';
++import { formatCost, formatDuration } from '../format';
++import ToolCard, { type ToolUseBlock } from './ToolCard';
++
++export interface MessageListProps {
++  sessionId: string; items: ChatItem[];
++  streaming: { messageId: string; blocks: AssistantBlock[] } | null;
++  loadingEarlier: boolean; hasMore: boolean;
++  onLoadEarlier(): void;
++}
++
++/** 距底 80px 内视为“贴底”，内容更新时才自动滚动。 */
++const NEAR_BOTTOM_PX = 80;
++
++const userBubbleStyle: CSSProperties = {
++  alignSelf: 'flex-end',
++  maxWidth: '78%',
++  padding: '6px 12px',
++  background: 'var(--accent-soft)',
++  border: '1px solid var(--line-strong)',
++  borderRadius: '10px 10px 2px 10px',
++  fontSize: 13.5,
++  lineHeight: 1.6,
++  color: 'var(--text)',
++  whiteSpace: 'pre-wrap',
++  wordBreak: 'break-word',
++};
++
++const assistantBlockStyle: CSSProperties = {
++  fontSize: 13.5,
++  lineHeight: 1.7,
++  color: 'var(--text)',
++};
++
++const SYSTEM_LEVEL_COLOR: Record<SystemNoteItem['level'], string> = {
++  info: 'var(--muted)',
++  warning: 'var(--warn)',
++  error: 'var(--err)',
++};
++
++/** react-markdown 会把 hast 节点塞进 props；剥离后再落到 DOM。 */
++function stripNode<T extends { node?: unknown }>(props: T): Omit<T, 'node'> {
++  const { node, ...rest } = props;
++  void node;
++  return rest;
++}
++
++/** markdown 元素级样式：仪表盘主题的安静排版，链接一律新标签打开。 */
++const markdownComponents: Components = {
++  a: (props) => (
++    <a
++      {...stripNode(props)}
++      target="_blank"
++      rel="noopener noreferrer"
++      style={{ color: 'var(--accent)', textDecoration: 'underline' }}
++    />
++  ),
++  p: (props) => <p {...stripNode(props)} style={{ margin: '0 0 8px' }} />,
++  ul: (props) => (
++    <ul {...stripNode(props)} style={{ margin: '0 0 8px', paddingLeft: 20, listStyle: 'disc' }} />
++  ),
++  ol: (props) => <ol {...stripNode(props)} style={{ margin: '0 0 8px', paddingLeft: 20 }} />,
++  li: (props) => <li {...stripNode(props)} style={{ margin: '2px 0' }} />,
++  h1: (props) => (
++    <h1 {...stripNode(props)} style={{ margin: '12px 0 6px', fontSize: 17, fontWeight: 650 }} />
++  ),
++  h2: (props) => (
++    <h2 {...stripNode(props)} style={{ margin: '12px 0 6px', fontSize: 15.5, fontWeight: 650 }} />
++  ),
++  h3: (props) => (
++    <h3 {...stripNode(props)} style={{ margin: '10px 0 4px', fontSize: 14, fontWeight: 650 }} />
++  ),
++  h4: (props) => (
++    <h4 {...stripNode(props)} style={{ margin: '10px 0 4px', fontSize: 13.5, fontWeight: 650 }} />
++  ),
++  blockquote: (props) => (
++    <blockquote
++      {...stripNode(props)}
++      style={{
++        margin: '0 0 8px',
++        paddingLeft: 10,
++        borderLeft: '2px solid var(--line-strong)',
++        color: 'var(--muted)',
++      }}
++    />
++  ),
++  code: (props) => (
++    <code
++      {...stripNode(props)}
++      style={{
++        fontFamily: 'var(--mono)',
++        fontSize: 12.5,
++        background: 'var(--bg)',
++        border: '1px solid var(--line)',
++        borderRadius: 3,
++        padding: '0 4px',
++      }}
++    />
++  ),
++  pre: (props) => (
++    <pre
++      {...stripNode(props)}
++      style={{
++        margin: '0 0 8px',
++        padding: '8px 10px',
++        background: 'var(--bg)',
++        border: '1px solid var(--line)',
++        borderRadius: 4,
++        overflow: 'auto',
++        fontSize: 12.5,
++        lineHeight: 1.55,
++      }}
++    />
++  ),
++  table: (props) => (
++    <table
++      {...stripNode(props)}
++      style={{
++        margin: '0 0 8px',
++        borderCollapse: 'collapse',
++        fontSize: 12.5,
++        display: 'block',
++        overflow: 'auto',
++      }}
++    />
++  ),
++  th: (props) => (
++    <th
++      {...stripNode(props)}
++      style={{
++        border: '1px solid var(--line)',
++        padding: '3px 8px',
++        background: 'var(--raised)',
++        textAlign: 'left',
++      }}
++    />
++  ),
++  td: (props) => (
++    <td {...stripNode(props)} style={{ border: '1px solid var(--line)', padding: '3px 8px' }} />
++  ),
++};
++
++/** 折叠的思考过程：React 控制 <details> 开合，浏览器与 jsdom 行为一致。 */
++function ThinkingBlock({ text }: { text: string }) {
++  const [open, setOpen] = useState(false);
++  return (
++    <details
++      open={open}
++      onClick={(event) => {
++        const target = event.target as HTMLElement | null;
++        if (target !== null && target.closest('summary') !== null) {
++          event.preventDefault();
++          setOpen((value) => !value);
++        }
++      }}
++      style={{
++        border: '1px solid var(--line)',
++        borderRadius: 4,
++        padding: '4px 8px',
++        background: 'var(--panel)',
++        maxWidth: '84ch',
++        fontSize: 12,
++        color: 'var(--faint)',
++      }}
++    >
++      <summary style={{ cursor: 'pointer', fontSize: 11.5, userSelect: 'none' }}>思考过程</summary>
++      <div
++        style={{
++          marginTop: 4,
++          fontSize: 12.5,
++          lineHeight: 1.65,
++          color: 'var(--muted)',
++          whiteSpace: 'pre-wrap',
++          wordBreak: 'break-word',
++        }}
++      >
++        {text}
++      </div>
++    </details>
++  );
++}
++
++/** 未配对的工具结果：独立小卡。 */
++function OrphanResultCard({ result }: { result: ToolResultItem }) {
++  return (
++    <div
++      style={{
++        border: `1px solid ${result.isError ? 'var(--err)' : 'var(--line)'}`,
++        borderRadius: 6,
++        padding: '6px 10px',
++        background: 'var(--raised)',
++        maxWidth: '84ch',
++      }}
++    >
++      <div style={{ fontSize: 11, color: 'var(--faint)', marginBottom: 2 }}>工具结果</div>
++      <pre
++        style={{
++          margin: 0,
++          fontFamily: 'var(--mono)',
++          fontSize: 12,
++          lineHeight: 1.55,
++          whiteSpace: 'pre-wrap',
++          wordBreak: 'break-word',
++          color: result.isError ? 'var(--err)' : 'var(--text-dim)',
++        }}
++      >
++        {result.content}
++      </pre>
++      {result.truncated && (
++        <div style={{ fontSize: 11, color: 'var(--warn)', marginTop: 2 }}>
++          结果已截断，仅显示前段内容。
++        </div>
++      )}
++    </div>
++  );
++}
++
++function systemNoteStyle(level: SystemNoteItem['level']): CSSProperties {
++  return {
++    borderLeft: `2px solid ${SYSTEM_LEVEL_COLOR[level]}`,
++    padding: '4px 10px',
++    background: 'var(--panel)',
++    color:
++      level === 'error' ? 'var(--err)' : level === 'warning' ? 'var(--warn)' : 'var(--muted)',
++    maxWidth: '84ch',
++    fontSize: 12.5,
++    lineHeight: 1.6,
++    whiteSpace: 'pre-wrap',
++    wordBreak: 'break-word',
++  };
++}
++
++function turnFooter(item: TurnResultItem): string {
++  const stats = `耗时 ${formatDuration(item.durationMs)} · 费用 ${formatCost(item.costUsd)} · 轮次 ${item.numTurns}`;
++  return item.subtype === 'interrupted' ? `已打断 · ${stats}` : stats;
++}
++
++function isToolUseLike(block: unknown): block is ToolUseBlock {
++  if (block === null || typeof block !== 'object') {
++    return false;
++  }
++  const candidate = block as Partial<ToolUseBlock>;
++  return (
++    candidate.type === 'tool_use' &&
++    typeof candidate.toolUseId === 'string' &&
++    typeof candidate.name === 'string'
++  );
++}
++
++function isToolResultLike(item: unknown): item is ToolResultItem {
++  if (item === null || typeof item !== 'object') {
++    return false;
++  }
++  const candidate = item as Partial<ToolResultItem>;
++  return (
++    candidate.kind === 'tool_result' &&
++    typeof candidate.toolUseId === 'string' &&
++    typeof candidate.content === 'string'
++  );
++}
++
++/** 逐块渲染助手内容（保持时间顺序），工具卡带入配对结果。 */
++function renderBlocks(
++  blocks: AssistantBlock[],
++  resultByToolUse: Map<string, ToolResultItem>,
++): ReactNode {
++  return blocks.map((block, index) => {
++    if (block === null || typeof block !== 'object') {
++      return null;
++    }
++    if (block.type === 'text') {
++      if (typeof block.text !== 'string') {
++        return null;
++      }
++      return (
++        <div key={index} style={assistantBlockStyle}>
++          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
++            {block.text}
++          </ReactMarkdown>
++        </div>
++      );
++    }
++    if (block.type === 'thinking') {
++      if (typeof block.text !== 'string') {
++        return null;
++      }
++      return <ThinkingBlock key={index} text={block.text} />;
++    }
++    if (isToolUseLike(block)) {
++      return (
++        <ToolCard
++          key={index}
++          block={block}
++          result={resultByToolUse.get(block.toolUseId)}
++        />
++      );
++    }
++    return null;
++  });
++}
++
++/** 消息流：用户气泡 / 助手 markdown / 思考折叠 / 工具卡 / 系统备注 / 回合脚注。 */
++export default function MessageList({
++  sessionId,
++  items,
++  streaming,
++  loadingEarlier,
++  hasMore,
++  onLoadEarlier,
++}: MessageListProps) {
++  const containerRef = useRef<HTMLDivElement>(null);
++  const nearBottomRef = useRef(true);
++
++  // 贴底时内容更新自动滚动；用户上翻后不打扰。
++  useEffect(() => {
++    const element = containerRef.current;
++    if (element === null || !nearBottomRef.current) {
++      return;
++    }
++    try {
++      element.scrollTop = element.scrollHeight;
++    } catch {
++      // 不支持滚动的环境（jsdom）：忽略。
++    }
++  }, [items, streaming]);
++
++  const handleScroll = (): void => {
++    const element = containerRef.current;
++    if (element === null) {
++      return;
++    }
++    const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
++    nearBottomRef.current = distance <= NEAR_BOTTOM_PX;
++  };
++
++  // 工具结果按 toolUseId 配对进工具卡；未配对的每个 toolUseId 只渲染第一条。
++  const pairedToolUseIds = new Set<string>();
++  const resultByToolUse = new Map<string, ToolResultItem>();
++  const orphanIndexes = new Set<number>();
++  const seenOrphanToolUseIds = new Set<string>();
++  // 第一遍：收集全部 tool_use，保证结果出现在调用之前也能正确配对。
++  items.forEach((item) => {
++    if (item === null || typeof item !== 'object') {
++      return;
++    }
++    if (item.kind === 'assistant' && Array.isArray(item.blocks)) {
++      for (const block of item.blocks) {
++        if (isToolUseLike(block)) {
++          pairedToolUseIds.add(block.toolUseId);
++        }
++      }
++    }
++  });
++  // 第二遍：结果入图；未配对的每个 toolUseId 只渲染第一条。
++  items.forEach((item, index) => {
++    if (isToolResultLike(item)) {
++      if (!resultByToolUse.has(item.toolUseId)) {
++        resultByToolUse.set(item.toolUseId, item);
++      }
++      if (!pairedToolUseIds.has(item.toolUseId) && !seenOrphanToolUseIds.has(item.toolUseId)) {
++        seenOrphanToolUseIds.add(item.toolUseId);
++        orphanIndexes.add(index);
++      }
++    }
++  });
++
++  const renderItem = (item: ChatItem, index: number): ReactNode => {
++    if (item === null || typeof item !== 'object') {
++      return null;
++    }
++    switch (item.kind) {
++      case 'user': {
++        if (typeof item.text !== 'string') {
++          return null;
++        }
++        return (
++          <div key={`${sessionId}:${typeof item.id === 'string' ? item.id : index}`} style={userBubbleStyle}>
++            {item.text}
++          </div>
++        );
++      }
++      case 'assistant': {
++        if (!Array.isArray(item.blocks)) {
++          return null;
++        }
++        return (
++          <div
++            key={`${sessionId}:${typeof item.id === 'string' ? item.id : index}`}
++            style={{ display: 'flex', flexDirection: 'column', gap: 6, maxWidth: '84ch' }}
++          >
++            {renderBlocks(item.blocks, resultByToolUse)}
++          </div>
++        );
++      }
++      case 'tool_result': {
++        if (!isToolResultLike(item) || !orphanIndexes.has(index)) {
++          return null;
++        }
++        return <OrphanResultCard key={`${sessionId}:${index}`} result={item} />;
++      }
++      case 'system': {
++        if (typeof item.text !== 'string') {
++          return null;
++        }
++        const level =
++          item.level === 'info' || item.level === 'warning' || item.level === 'error'
++            ? item.level
++            : 'info';
++        return (
++          <div key={`${sessionId}:${typeof item.id === 'string' ? item.id : index}`} style={systemNoteStyle(level)}>
++            {item.text}
++          </div>
++        );
++      }
++      case 'turn_result': {
++        if (
++          typeof item.durationMs !== 'number' ||
++          typeof item.costUsd !== 'number' ||
++          typeof item.numTurns !== 'number'
++        ) {
++          return null;
++        }
++        return (
++          <div
++            key={`${sessionId}:${typeof item.id === 'string' ? item.id : index}`}
++            style={{
++              borderTop: '1px solid var(--line)',
++              paddingTop: 6,
++              fontSize: 11.5,
++              color: 'var(--faint)',
++              maxWidth: '84ch',
++            }}
++          >
++            {turnFooter(item)}
++          </div>
++        );
++      }
++      default:
++        return null;
++    }
++  };
++
++  const showTopLoad = hasMore || loadingEarlier;
++
++  return (
++    <div
++      ref={containerRef}
++      onScroll={handleScroll}
++      className="min-h-0 flex-1 overflow-auto"
++      style={{
++        display: 'flex',
++        flexDirection: 'column',
++        gap: 12,
++        padding: '14px 16px 18px',
++      }}
++    >
++      {showTopLoad && (
++        <div className="flex justify-center" style={{ paddingBottom: 2 }}>
++          <button
++            type="button"
++            onClick={onLoadEarlier}
++            disabled={loadingEarlier}
++            className="rounded px-3 py-1 text-[12px]"
++            style={{
++              background: 'var(--raised)',
++              border: '1px solid var(--line)',
++              color: loadingEarlier ? 'var(--faint)' : 'var(--muted)',
++              cursor: loadingEarlier ? 'default' : 'pointer',
++            }}
++          >
++            {loadingEarlier ? '加载中…' : '加载更早'}
++          </button>
++        </div>
++      )}
++
++      {items.map((item, index) => renderItem(item, index))}
++
++      {streaming !== null && Array.isArray(streaming.blocks) && (
++        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxWidth: '84ch' }}>
++          {renderBlocks(streaming.blocks, resultByToolUse)}
++        </div>
++      )}
++    </div>
++  );
++}
+diff --git a/web/src/components/SessionHeader.test.tsx b/web/src/components/SessionHeader.test.tsx
+new file mode 100644
+index 0000000..ab5a931
+--- /dev/null
++++ b/web/src/components/SessionHeader.test.tsx
+@@ -0,0 +1,178 @@
++import { describe, expect, it, vi } from 'vitest';
++import { fireEvent, render, screen } from '@testing-library/react';
++import userEvent from '@testing-library/user-event';
++import type { PermissionMode, SessionSummary } from '../../../shared/types';
++import SessionHeader from './SessionHeader';
++
++function session(overrides: Partial<SessionSummary> = {}): SessionSummary {
++  return {
++    sessionId: 's1',
++    title: '会话 s1',
++    lastModified: Date.now(),
++    source: 'web',
++    status: 'idle',
++    runtimeActive: false,
++    queuedCount: 0,
++    ...overrides,
++  };
++}
++
++function baseProps() {
++  return {
++    onSetModel: vi.fn<(model: string | null) => void>(),
++    onSetPermissionMode: vi.fn<(mode: PermissionMode) => void>(),
++    onReleaseForHandoff: vi.fn<() => void>(),
++  };
++}
++
++function stubClipboard(): ReturnType<typeof vi.fn> {
++  const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
++  Object.defineProperty(navigator, 'clipboard', {
++    value: { writeText },
++    configurable: true,
++  });
++  return writeText;
++}
++
++describe('SessionHeader', () => {
++  it('复制会话 ID 调用 navigator.clipboard.writeText', async () => {
++    const user = userEvent.setup();
++    const writeText = stubClipboard();
++    render(<SessionHeader session={session()} {...baseProps()} />);
++
++    await user.click(screen.getByRole('button', { name: '复制会话 ID' }));
++    expect(writeText).toHaveBeenCalledWith('s1');
++  });
++
++  it('running 状态点击在终端恢复：阻断提示，不显示命令', async () => {
++    const user = userEvent.setup();
++    const props = baseProps();
++    render(<SessionHeader session={session({ status: 'running' })} {...props} />);
++
++    await user.click(screen.getByRole('button', { name: '在终端恢复' }));
++    expect(screen.getByText('先打断或处理审批后再交接')).toBeTruthy();
++    expect(screen.queryByText(/claude --resume/)).toBeNull();
++    expect(props.onReleaseForHandoff).not.toHaveBeenCalled();
++  });
++
++  it('waiting_permission 状态同样阻断交接', async () => {
++    const user = userEvent.setup();
++    render(
++      <SessionHeader session={session({ status: 'waiting_permission' })} {...baseProps()} />,
++    );
++
++    await user.click(screen.getByRole('button', { name: '在终端恢复' }));
++    expect(screen.getByText('先打断或处理审批后再交接')).toBeTruthy();
++  });
++
++  it('空闲且无运行时：直接显示恢复命令与复制', async () => {
++    const user = userEvent.setup();
++    const writeText = stubClipboard();
++    render(<SessionHeader session={session({ status: 'idle', runtimeActive: false })} {...baseProps()} />);
++
++    await user.click(screen.getByRole('button', { name: '在终端恢复' }));
++    expect(screen.getByText(/claude --resume s1/)).toBeTruthy();
++
++    await user.click(screen.getByRole('button', { name: '复制命令' }));
++    expect(writeText).toHaveBeenCalledWith('claude --resume s1');
++  });
++
++  it('空闲且运行时活跃：先释放，runtimeActive 变 false 后才出现命令', async () => {
++    const user = userEvent.setup();
++    const props = baseProps();
++    const { rerender } = render(
++      <SessionHeader session={session({ status: 'idle', runtimeActive: true })} {...props} />,
++    );
++
++    await user.click(screen.getByRole('button', { name: '在终端恢复' }));
++    // 释放前不显示命令。
++    expect(screen.queryByText(/claude --resume/)).toBeNull();
++
++    await user.click(screen.getByRole('button', { name: '释放并交接' }));
++    expect(props.onReleaseForHandoff).toHaveBeenCalledTimes(1);
++    expect(screen.queryByText(/claude --resume/)).toBeNull();
++
++    // 服务端 session_state 回来后 runtimeActive=false，此时展示命令。
++    rerender(
++      <SessionHeader session={session({ status: 'idle', runtimeActive: false })} {...props} />,
++    );
++    expect(screen.getByText(/claude --resume s1/)).toBeTruthy();
++  });
++
++  it('开启 bypass 需要勾选确认，生效后显示红色横幅', async () => {
++    const user = userEvent.setup();
++    const props = baseProps();
++    const { rerender } = render(
++      <SessionHeader session={session({ runtimeActive: true })} {...props} />,
++    );
++
++    await user.selectOptions(screen.getByLabelText('权限模式'), 'bypassPermissions');
++    expect(screen.getByLabelText('我明白这会跳过全部权限检查')).toBeTruthy();
++    expect(props.onSetPermissionMode).not.toHaveBeenCalled();
++
++    // 未勾选时确认无效。
++    await user.click(screen.getByRole('button', { name: '确认开启' }));
++    expect(props.onSetPermissionMode).not.toHaveBeenCalled();
++
++    await user.click(screen.getByRole('checkbox'));
++    await user.click(screen.getByRole('button', { name: '确认开启' }));
++    expect(props.onSetPermissionMode).toHaveBeenCalledTimes(1);
++    expect(props.onSetPermissionMode).toHaveBeenCalledWith('bypassPermissions');
++
++    rerender(
++      <SessionHeader
++        session={session({ runtimeActive: true, permissionMode: 'bypassPermissions' })}
++        {...props}
++      />,
++    );
++    expect(screen.getByText(/全部权限检查已被跳过/)).toBeTruthy();
++  });
++
++  it('选择非 bypass 模式立即发送', async () => {
++    const user = userEvent.setup();
++    const props = baseProps();
++    render(<SessionHeader session={session({ runtimeActive: true })} {...props} />);
++
++    await user.selectOptions(screen.getByLabelText('权限模式'), 'plan');
++    expect(props.onSetPermissionMode).toHaveBeenCalledTimes(1);
++    expect(props.onSetPermissionMode).toHaveBeenCalledWith('plan');
++    expect(screen.queryByRole('checkbox')).toBeNull();
++  });
++
++  it('无运行时：bypass 选项禁用、显示提示、不会发送', () => {
++    const props = baseProps();
++    render(<SessionHeader session={session({ runtimeActive: false })} {...props} />);
++
++    const select = screen.getByLabelText('权限模式') as HTMLSelectElement;
++    const bypassOption = select.querySelector('option[value="bypassPermissions"]');
++    expect(bypassOption).not.toBeNull();
++    expect((bypassOption as HTMLOptionElement).disabled).toBe(true);
++    expect(screen.getByText('发送一条消息后可在运行时中开启 bypass')).toBeTruthy();
++
++    fireEvent.change(select, { target: { value: 'bypassPermissions' } });
++    expect(props.onSetPermissionMode).not.toHaveBeenCalled();
++    expect(screen.queryByRole('checkbox')).toBeNull();
++  });
++
++  it('模型缺省显示 CLI 默认；选择 sonnet 立即发送', async () => {
++    const user = userEvent.setup();
++    const props = baseProps();
++    render(<SessionHeader session={session()} {...props} />);
++
++    expect((screen.getByLabelText('模型') as HTMLSelectElement).value).toBe('');
++    expect(
++      screen.getByRole('option', { name: 'CLI 默认' }),
++    ).toBeTruthy();
++
++    await user.selectOptions(screen.getByLabelText('模型'), 'sonnet');
++    expect(props.onSetModel).toHaveBeenCalledWith('sonnet');
++  });
++
++  it('权限模式缺省显示未选择占位', () => {
++    render(<SessionHeader session={session()} {...baseProps()} />);
++
++    const select = screen.getByLabelText('权限模式') as HTMLSelectElement;
++    expect(select.value).toBe('');
++    expect(screen.getByText('未选择（首次发送按默认询问）')).toBeTruthy();
++  });
++});
+diff --git a/web/src/components/SessionHeader.tsx b/web/src/components/SessionHeader.tsx
+new file mode 100644
+index 0000000..41e7737
+--- /dev/null
++++ b/web/src/components/SessionHeader.tsx
+@@ -0,0 +1,571 @@
++import { useState, type CSSProperties } from 'react';
++import { PERMISSION_MODES } from '../../../shared/types';
++import type { PermissionMode, SessionStatus, SessionSummary } from '../../../shared/types';
++
++export interface SessionHeaderProps {
++  session: SessionSummary;
++  onSetModel(model: string | null): void;
++  onSetPermissionMode(mode: PermissionMode): void;
++  onReleaseForHandoff(): void; // sends release_session when a runtime is active
++}
++
++const MODEL_OPTIONS = ['', 'fable', 'opus', 'sonnet', 'haiku'] as const;
++
++const MODEL_LABEL: Record<string, string> = {
++  '': 'CLI 默认',
++};
++
++const PERMISSION_LABEL: Record<PermissionMode, string> = {
++  default: '每次询问（默认）',
++  acceptEdits: '自动接受文件编辑、其他仍询问',
++  plan: '计划模式',
++  auto: '自动模式（尽量不打扰）',
++  dontAsk: '不询问、直接拒绝本会询问的操作',
++  bypassPermissions: '跳过全部权限检查（红色警告）',
++};
++
++const STATUS_LABEL: Record<SessionStatus, string> = {
++  running: '运行中',
++  waiting_permission: '等待审批',
++  idle: '空闲',
++  error: '出错',
++  external: '外部',
++};
++
++const STATUS_COLOR: Record<SessionStatus, string> = {
++  running: 'var(--ok)',
++  waiting_permission: 'var(--warn)',
++  idle: 'var(--muted)',
++  error: 'var(--err)',
++  external: 'var(--muted)',
++};
++
++const SOURCE_LABEL: Record<string, string> = {
++  web: '网页',
++  external: '外部',
++  internal: '内部',
++};
++
++const fieldStyle: CSSProperties = {
++  background: 'var(--bg)',
++  color: 'var(--text)',
++  border: '1px solid var(--line)',
++  borderRadius: 4,
++  padding: '3px 6px',
++  fontSize: 12,
++  fontFamily: 'inherit',
++};
++
++const buttonStyle: CSSProperties = {
++  borderRadius: 4,
++  padding: '3px 10px',
++  fontSize: 12,
++  cursor: 'pointer',
++  border: '1px solid var(--line)',
++};
++
++function statusDotClass(status: SessionStatus): string {
++  if (status === 'running') {
++    return 'status-dot is-running';
++  }
++  if (status === 'waiting_permission') {
++    return 'status-dot is-waiting';
++  }
++  if (status === 'error') {
++    return 'status-dot is-error';
++  }
++  if (status === 'external') {
++    return 'status-dot';
++  }
++  return 'status-dot is-idle';
++}
++
++/** 会话头：状态、模型/权限选择、会话 ID 复制与终端交接。 */
++export default function SessionHeader({
++  session,
++  onSetModel,
++  onSetPermissionMode,
++  onReleaseForHandoff,
++}: SessionHeaderProps) {
++  const [bypassDialogOpen, setBypassDialogOpen] = useState(false);
++  const [bypassAck, setBypassAck] = useState(false);
++  const [handoffOpen, setHandoffOpen] = useState(false);
++  const [handoffBlocked, setHandoffBlocked] = useState(false);
++  const [customModel, setCustomModel] = useState('');
++
++  const busy = session.status === 'running' || session.status === 'waiting_permission';
++  const isBypass = session.permissionMode === 'bypassPermissions';
++  const modelInList =
++    session.model === undefined || (MODEL_OPTIONS as readonly string[]).includes(session.model);
++  const derivedCustom = session.model !== undefined && !modelInList ? session.model : '';
++  const shownCustom = customModel.length > 0 ? customModel : derivedCustom;
++  const modeValue = session.permissionMode ?? '';
++
++  const commitCustomModel = (): void => {
++    const trimmed = customModel.trim();
++    if (trimmed.length > 0) {
++      onSetModel(trimmed);
++    } else if (derivedCustom.length > 0) {
++      onSetModel(null);
++    }
++    setCustomModel('');
++  };
++
++  const handleModeChange = (value: string): void => {
++    if (value === '' || value === modeValue) {
++      return;
++    }
++    const mode = value as PermissionMode;
++    if (mode === 'bypassPermissions') {
++      if (!session.runtimeActive) {
++        return; // 无运行时不允许开启 bypass。
++      }
++      setBypassAck(false);
++      setBypassDialogOpen(true);
++      return;
++    }
++    onSetPermissionMode(mode);
++  };
++
++  const confirmBypass = (): void => {
++    if (!bypassAck) {
++      return;
++    }
++    setBypassDialogOpen(false);
++    setBypassAck(false);
++    onSetPermissionMode('bypassPermissions');
++  };
++
++  const openHandoff = (): void => {
++    if (busy) {
++      setHandoffBlocked(true);
++      return;
++    }
++    setHandoffBlocked(false);
++    setHandoffOpen(true);
++  };
++
++  const copySessionId = (): void => {
++    void navigator.clipboard?.writeText(session.sessionId);
++  };
++
++  const copyCommand = (): void => {
++    void navigator.clipboard?.writeText(`claude --resume ${session.sessionId}`);
++  };
++
++  const handoffCommand = `claude --resume ${session.sessionId}`;
++
++  return (
++    <header
++      className="pane-head"
++      style={{ flexWrap: 'wrap', rowGap: 6, alignItems: 'center', padding: '8px 12px' }}
++    >
++      <div
++        className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
++        style={{ fontSize: 13 }}
++      >
++        <span
++          aria-hidden="true"
++          className={
++            session.status === 'external'
++              ? 'status-dot'
++              : statusDotClass(session.status)
++          }
++          style={
++            session.status === 'external'
++              ? { background: 'transparent', border: '1.5px solid var(--muted)' }
++              : undefined
++          }
++        />
++        <span className="truncate font-medium" style={{ color: 'var(--text)' }}>
++          {session.title}
++        </span>
++        <span
++          style={{
++            flex: 'none',
++            fontSize: 11,
++            padding: '0 6px',
++            lineHeight: '16px',
++            borderRadius: 3,
++            border: '1px solid var(--line-strong)',
++            color: 'var(--muted)',
++          }}
++        >
++          {SOURCE_LABEL[session.source] ?? session.source}
++        </span>
++        <span style={{ flex: 'none', fontSize: 12, color: STATUS_COLOR[session.status] }}>
++          {STATUS_LABEL[session.status]}
++        </span>
++        {session.cwd !== undefined && (
++          <span
++            className="truncate"
++            style={{ fontFamily: 'var(--mono)', fontSize: 11.5, color: 'var(--faint)' }}
++            title={session.cwd}
++          >
++            {session.cwd}
++          </span>
++        )}
++        <span
++          className="truncate"
++          style={{ fontFamily: 'var(--mono)', fontSize: 11.5, color: 'var(--faint)' }}
++          title={session.sessionId}
++        >
++          {session.sessionId}
++        </span>
++        <button
++          type="button"
++          aria-label="复制会话 ID"
++          onClick={copySessionId}
++          className="rounded"
++          style={{ ...buttonStyle, background: 'transparent', color: 'var(--muted)' }}
++        >
++          复制
++        </button>
++      </div>
++
++      <div className="flex flex-wrap items-center gap-2" style={{ fontSize: 12 }}>
++        <label htmlFor="lcw-model" style={{ color: 'var(--muted)' }}>
++          模型
++        </label>
++        <select
++          id="lcw-model"
++          value={modelInList ? (session.model ?? '') : ''}
++          onChange={(event) => {
++            const value = event.target.value;
++            if (value === '') {
++              if (derivedCustom.length > 0) {
++                onSetModel(null);
++              }
++              setCustomModel('');
++              return;
++            }
++            setCustomModel('');
++            onSetModel(value);
++          }}
++          style={fieldStyle}
++        >
++          {MODEL_OPTIONS.map((value) => (
++            <option key={value} value={value}>
++              {MODEL_LABEL[value] ?? value}
++            </option>
++          ))}
++        </select>
++        <input
++          aria-label="自定义模型"
++          value={shownCustom}
++          placeholder="自定义模型"
++          onChange={(event) => setCustomModel(event.target.value)}
++          onKeyDown={(event) => {
++            if (event.key === 'Enter') {
++              event.preventDefault();
++              commitCustomModel();
++            }
++          }}
++          onBlur={commitCustomModel}
++          style={{ ...fieldStyle, width: 96 }}
++        />
++
++        <label htmlFor="lcw-mode" style={{ color: 'var(--muted)' }}>
++          权限模式
++        </label>
++        <select
++          id="lcw-mode"
++          value={modeValue}
++          onChange={(event) => handleModeChange(event.target.value)}
++          style={fieldStyle}
++        >
++          <option value="">未选择（首次发送按默认询问）</option>
++          {PERMISSION_MODES.map((value) => (
++            <option key={value} value={value} disabled={value === 'bypassPermissions' && !session.runtimeActive}>
++              {value}：{PERMISSION_LABEL[value]}
++            </option>
++          ))}
++        </select>
++        {!session.runtimeActive && (
++          <span style={{ fontSize: 11, color: 'var(--faint)' }}>
++            发送一条消息后可在运行时中开启 bypass
++          </span>
++        )}
++
++        <button
++          type="button"
++          onClick={openHandoff}
++          className="rounded"
++          style={{
++            ...buttonStyle,
++            background: 'var(--raised)',
++            color: 'var(--text-dim)',
++            borderColor: 'var(--line-strong)',
++          }}
++        >
++          在终端恢复
++        </button>
++      </div>
++
++      {handoffBlocked && busy && (
++        <div
++          role="status"
++          style={{
++            flexBasis: '100%',
++            fontSize: 12,
++            color: 'var(--warn)',
++            borderTop: '1px solid var(--line)',
++            paddingTop: 4,
++          }}
++        >
++          先打断或处理审批后再交接
++        </div>
++      )}
++
++      {isBypass && (
++        <div
++          role="alert"
++          style={{
++            flexBasis: '100%',
++            fontSize: 12,
++            color: 'var(--err)',
++            background: 'rgba(224, 108, 117, 0.10)',
++            border: '1px solid var(--err)',
++            borderRadius: 4,
++            padding: '4px 8px',
++          }}
++        >
++          警告：bypassPermissions 已开启——全部权限检查已被跳过。
++        </div>
++      )}
++
++      {bypassDialogOpen && (
++        <div
++          onMouseDown={(event) => {
++            if (event.target === event.currentTarget) {
++              setBypassDialogOpen(false);
++            }
++          }}
++          style={{
++            position: 'fixed',
++            inset: 0,
++            zIndex: 40,
++            display: 'flex',
++            alignItems: 'center',
++            justifyContent: 'center',
++            padding: 16,
++            background: 'rgba(4, 7, 12, 0.66)',
++          }}
++        >
++          <div
++            role="dialog"
++            aria-modal="true"
++            aria-labelledby="bypass-dialog-title"
++            onMouseDown={(event) => event.stopPropagation()}
++            style={{
++              width: 'min(460px, 100%)',
++              background: 'var(--panel)',
++              border: '1px solid var(--err)',
++              borderRadius: 6,
++              overflow: 'hidden',
++            }}
++          >
++            <header
++              style={{
++                padding: '10px 14px',
++                background: 'var(--raised)',
++                borderBottom: '1px solid var(--line)',
++              }}
++            >
++              <h2
++                id="bypass-dialog-title"
++                style={{ margin: 0, fontSize: 14, fontWeight: 600, color: 'var(--err)' }}
++              >
++                开启 bypassPermissions
++              </h2>
++            </header>
++            <div
++              style={{
++                padding: '12px 14px',
++                display: 'flex',
++                flexDirection: 'column',
++                gap: 8,
++                fontSize: 13,
++                color: 'var(--text)',
++              }}
++            >
++              <p style={{ margin: 0 }}>
++                警告：跳过全部权限检查后，Claude 可在此目录执行任何操作，无需逐项确认。
++              </p>
++              <label className="flex items-center gap-1.5" style={{ cursor: 'pointer' }}>
++                <input
++                  type="checkbox"
++                  checked={bypassAck}
++                  onChange={(event) => setBypassAck(event.target.checked)}
++                />
++                我明白这会跳过全部权限检查
++              </label>
++            </div>
++            <footer
++              className="flex justify-end gap-2"
++              style={{
++                padding: '10px 14px',
++                background: 'var(--raised)',
++                borderTop: '1px solid var(--line)',
++              }}
++            >
++              <button
++                type="button"
++                onClick={() => setBypassDialogOpen(false)}
++                style={{ ...buttonStyle, background: 'transparent', color: 'var(--muted)' }}
++              >
++                取消
++              </button>
++              <button
++                type="button"
++                onClick={confirmBypass}
++                disabled={!bypassAck}
++                style={{
++                  ...buttonStyle,
++                  background: bypassAck ? 'rgba(224, 108, 117, 0.16)' : 'var(--raised)',
++                  borderColor: bypassAck ? 'var(--err)' : 'var(--line)',
++                  color: bypassAck ? 'var(--err)' : 'var(--faint)',
++                  cursor: bypassAck ? 'pointer' : 'default',
++                }}
++              >
++                确认开启
++              </button>
++            </footer>
++          </div>
++        </div>
++      )}
++
++      {handoffOpen && (
++        <div
++          onMouseDown={(event) => {
++            if (event.target === event.currentTarget) {
++              setHandoffOpen(false);
++            }
++          }}
++          style={{
++            position: 'fixed',
++            inset: 0,
++            zIndex: 40,
++            display: 'flex',
++            alignItems: 'center',
++            justifyContent: 'center',
++            padding: 16,
++            background: 'rgba(4, 7, 12, 0.66)',
++          }}
++        >
++          <div
++            role="dialog"
++            aria-modal="true"
++            aria-labelledby="handoff-dialog-title"
++            onMouseDown={(event) => event.stopPropagation()}
++            style={{
++              width: 'min(520px, 100%)',
++              background: 'var(--panel)',
++              border: '1px solid var(--line-strong)',
++              borderRadius: 6,
++              overflow: 'hidden',
++            }}
++          >
++            <header
++              style={{
++                padding: '10px 14px',
++                background: 'var(--raised)',
++                borderBottom: '1px solid var(--line)',
++              }}
++            >
++              <h2 id="handoff-dialog-title" style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>
++                在终端恢复
++              </h2>
++            </header>
++            <div
++              style={{
++                padding: '12px 14px',
++                display: 'flex',
++                flexDirection: 'column',
++                gap: 10,
++                fontSize: 13,
++                color: 'var(--text)',
++              }}
++            >
++              <p style={{ margin: 0, color: 'var(--warn)' }}>
++                警告：网页与终端同时写入同一会话可能互相覆盖，导致消息丢失。建议先停止一端再继续。
++              </p>
++              {session.runtimeActive ? (
++                <>
++                  <p style={{ margin: 0, color: 'var(--muted)' }}>
++                    该会话的运行时仍在运行；先释放运行时，才能在终端恢复。
++                  </p>
++                  <div>
++                    <button
++                      type="button"
++                      onClick={onReleaseForHandoff}
++                      style={{
++                        ...buttonStyle,
++                        background: 'var(--accent-soft)',
++                        borderColor: 'var(--line-strong)',
++                        color: 'var(--accent)',
++                      }}
++                    >
++                      释放并交接
++                    </button>
++                  </div>
++                </>
++              ) : (
++                <>
++                  <div
++                    className="flex items-center gap-2"
++                    style={{
++                      background: 'var(--bg)',
++                      border: '1px solid var(--line)',
++                      borderRadius: 4,
++                      padding: '6px 10px',
++                    }}
++                  >
++                    <code
++                      className="min-w-0 flex-1"
++                      style={{ fontSize: 12.5, color: 'var(--text)', wordBreak: 'break-all' }}
++                    >
++                      {handoffCommand}
++                    </code>
++                    <button
++                      type="button"
++                      onClick={copyCommand}
++                      style={{
++                        ...buttonStyle,
++                        flex: 'none',
++                        background: 'transparent',
++                        color: 'var(--accent)',
++                        borderColor: 'var(--line-strong)',
++                      }}
++                    >
++                      复制命令
++                    </button>
++                  </div>
++                  <p style={{ margin: 0, fontSize: 12, color: 'var(--faint)' }}>
++                    在终端执行上述命令接管该会话；继续在网页操作前请先关闭终端侧。
++                  </p>
++                </>
++              )}
++            </div>
++            <footer
++              className="flex justify-end"
++              style={{
++                padding: '10px 14px',
++                background: 'var(--raised)',
++                borderTop: '1px solid var(--line)',
++              }}
++            >
++              <button
++                type="button"
++                onClick={() => setHandoffOpen(false)}
++                style={{ ...buttonStyle, background: 'transparent', color: 'var(--muted)' }}
++              >
++                关闭
++              </button>
++            </footer>
++          </div>
++        </div>
++      )}
++    </header>
++  );
++}
+diff --git a/web/src/components/ToolCard.tsx b/web/src/components/ToolCard.tsx
+new file mode 100644
+index 0000000..4a952d7
+--- /dev/null
++++ b/web/src/components/ToolCard.tsx
+@@ -0,0 +1,176 @@
++import { useState, type CSSProperties } from 'react';
++import type { AssistantBlock, ToolResultItem } from '../../../shared/types';
++
++export type ToolUseBlock = Extract<AssistantBlock, { type: 'tool_use' }>;
++
++export interface ToolCardProps {
++  block: ToolUseBlock;
++  result?: ToolResultItem;
++}
++
++type ToolStatus = 'running' | 'done' | 'error';
++
++const STATUS_TEXT: Record<ToolStatus, string> = {
++  running: '运行中',
++  done: '完成',
++  error: '出错',
++};
++
++const STATUS_COLOR: Record<ToolStatus, string> = {
++  running: 'var(--warn)',
++  done: 'var(--ok)',
++  error: 'var(--err)',
++};
++
++/** 头部一行摘要：Bash 取命令、Edit/Write/Read 取路径，其余留空。 */
++function oneLineSummary(block: ToolUseBlock): string {
++  const { name, input } = block;
++  if (name === 'Bash' && typeof input.command === 'string') {
++    return input.command;
++  }
++  if (
++    (name === 'Edit' || name === 'Write' || name === 'Read') &&
++    typeof input.filePath === 'string'
++  ) {
++    return input.filePath;
++  }
++  return '';
++}
++
++function safeJson(value: unknown): string {
++  try {
++    return JSON.stringify(value, null, 2) ?? String(value);
++  } catch {
++    return String(value);
++  }
++}
++
++const cardStyle: CSSProperties = {
++  background: 'var(--raised)',
++  border: '1px solid var(--line)',
++  borderRadius: 6,
++  overflow: 'hidden',
++};
++
++const bodySectionStyle: CSSProperties = {
++  borderTop: '1px solid var(--line)',
++  padding: '8px 10px',
++  display: 'flex',
++  flexDirection: 'column',
++  gap: 4,
++};
++
++const preStyle: CSSProperties = {
++  margin: 0,
++  padding: '6px 8px',
++  background: 'var(--bg)',
++  border: '1px solid var(--line)',
++  borderRadius: 4,
++  fontSize: 12,
++  lineHeight: 1.5,
++  overflow: 'auto',
++  whiteSpace: 'pre-wrap',
++  wordBreak: 'break-word',
++  color: 'var(--text-dim)',
++  maxHeight: 260,
++};
++
++/** 工具调用卡：名称 + 一行摘要 + 状态徽标，展开后显示输入 JSON 与结果。 */
++export default function ToolCard({ block, result }: ToolCardProps) {
++  const [expanded, setExpanded] = useState(false);
++
++  const status: ToolStatus =
++    result === undefined ? 'running' : result.isError ? 'error' : 'done';
++  const summary = oneLineSummary(block);
++
++  return (
++    <div style={cardStyle}>
++      <div
++        className="flex items-center gap-2"
++        style={{ padding: '6px 10px', background: 'var(--panel)' }}
++      >
++        <span
++          className="truncate"
++          style={{
++            fontFamily: 'var(--mono)',
++            fontSize: 12,
++            fontWeight: 600,
++            color: 'var(--accent)',
++          }}
++        >
++          {block.name}
++        </span>
++        {summary.length > 0 && (
++          <span
++            className="min-w-0 flex-1 truncate"
++            style={{ fontFamily: 'var(--mono)', fontSize: 12, color: 'var(--muted)' }}
++            title={summary}
++          >
++            {summary}
++          </span>
++        )}
++        {summary.length === 0 && <span className="flex-1" />}
++        <span
++          style={{
++            flex: 'none',
++            fontSize: 11,
++            color: STATUS_COLOR[status],
++            border: `1px solid ${STATUS_COLOR[status]}`,
++            borderRadius: 3,
++            padding: '0 5px',
++            lineHeight: '16px',
++          }}
++        >
++          {STATUS_TEXT[status]}
++        </span>
++        <button
++          type="button"
++          aria-label={expanded ? '收起详情' : '展开详情'}
++          aria-expanded={expanded}
++          onClick={() => setExpanded((value) => !value)}
++          className="rounded"
++          style={{
++            flex: 'none',
++            background: 'transparent',
++            border: '1px solid var(--line)',
++            color: 'var(--muted)',
++            fontSize: 11,
++            padding: '0 6px',
++            lineHeight: '16px',
++            cursor: 'pointer',
++          }}
++        >
++          {expanded ? '收起' : '详情'}
++        </button>
++      </div>
++
++      {expanded && (
++        <div>
++          <div style={bodySectionStyle}>
++            <span style={{ fontSize: 11, color: 'var(--faint)' }}>输入</span>
++            <pre style={preStyle}>{safeJson(block.input)}</pre>
++          </div>
++          {result !== undefined && (
++            <div style={{ ...bodySectionStyle, borderTop: '1px solid var(--line)' }}>
++              <span style={{ fontSize: 11, color: 'var(--faint)' }}>结果</span>
++              <pre
++                style={{
++                  ...preStyle,
++                  color: result.isError ? 'var(--err)' : 'var(--text-dim)',
++                  borderColor: result.isError ? 'var(--err)' : 'var(--line)',
++                }}
++              >
++                {result.content}
++              </pre>
++              {result.truncated && (
++                <span style={{ fontSize: 11, color: 'var(--warn)' }}>
++                  结果已截断，仅显示前段内容。
++                </span>
++              )}
++            </div>
++          )}
++        </div>
++      )}
++    </div>
++  );
++}

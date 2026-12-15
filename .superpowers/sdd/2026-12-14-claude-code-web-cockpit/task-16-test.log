@@ -1,0 +1,29 @@
+
+> less-claude-web@0.1.0 test
+> vitest run --config vitest.config.ts && vitest run --config web/vitest.config.ts
+
+
+ RUN  v5.1.2 D:/Documents/GitHub/less-claude-web
+
+
+ Test Files  16 passed (16)
+      Tests  157 passed (157)
+   Start at  15:55:51
+   Duration  2.31s (tests 48%, import 42%, transform 7%, worker 2%)
+
+    Isolate  16 workers spawned · ~565ms startup each (spawn + environment, per file)
+             at least ~257ms faster with isolate: false — reuses workers across files instead of one per file
+
+
+ RUN  v5.1.2 D:/Documents/GitHub/less-claude-web
+
+
+ Test Files  16 passed (16)
+      Tests  145 passed (145)
+   Start at  15:55:53
+   Duration  18.60s (environment 58%, import 15%, tests 13%, setup 12%, transform 1%)
+
+Environment  jsdom was created 16 times · 105.07s total, 58% of tracked time
+             create it once per worker with pool: 'vmThreads' (keeps per-file isolation) or isolate: false (shares it across files)
+             learn more: https://vitest.dev/guide/improving-performance#test-environments
+

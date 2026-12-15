@@ -1,0 +1,1355 @@
+# Review package: c72be4e..11e118f
+
+## Commits
+commit 11e118f68df3fb736c020ac0c9a6c5339771f2ab64148da1e683b1f5d89d0b4f
+Author: lessiskou <109149281+lessiskou@users.noreply.github.com>
+Date:   Tue Dec 15 16:49:03 2026 +0800
+
+    fix: 终审修复波 I1-I5（历史合并顺序、会话草稿隔离、错误运行时释放、runtimeActive 上报、WS 升级校验）
+    
+    - I1: store 记录每会话已加载历史窗口 id，mergeHistory 把更早已加载条目
+      排在最新页之前、直播尾部保持在最新页之后，重选/重连不再搅乱时间顺序；
+      offset 保留已加载下界（加载更早按钮不重现）；mergeHistory 同时清空该
+      会话残留的流式缓冲。
+    - I2: Composer 以 selectedSessionId 为 key 重挂载，草稿/外部会话警告/
+      暂存文本不再跨会话残留，杜绝草稿误发到新会话。
+    - I3: RuntimeManager 把 error（回合已结束）纳入可释放状态：空闲清扫、
+      无客户端释放与暖上限淘汰都不会再遗漏出错运行时，暖上限只跳过
+      running/waiting_permission。
+    - I4: RuntimeSessionLite 增加 runtimeActive（取自 runtime.runtimeActive），
+      SessionCatalog 两个汇总路径不再把出错且查询已结束的运行时报告为活跃，
+      bypass/交接 UI 与管理器判定一致。
+    - I5: WS 升级前校验 Host 与 Origin 必须指向回环地址（Origin 缺省视为
+      非浏览器客户端放行），阻断 DNS 重绑定与恶意网页驱动本机驾驶舱；
+      补齐真实套接字的升级路径集成测试。
+    
+    新增 12 个回归测试（server 8、web 4），先 RED 后 GREEN；全量门禁
+    lint/typecheck/test(165+149)/build 全部 exit 0。
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+commit 0a23afd4a9e709b8f367c890e11945f375df1d13cef07db4567656023e66caa0
+Author: lessiskou <109149281+lessiskou@users.noreply.github.com>
+Date:   Tue Dec 15 16:29:42 2026 +0800
+
+    chore: 修复波重试记录
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+commit f38abe9809d0ee7a459757a300df17928def69ffb9fb59ad3c2ece56a01ec5d9
+Author: lessiskou <109149281+lessiskou@users.noreply.github.com>
+Date:   Tue Dec 15 16:06:08 2026 +0800
+
+    chore: 最终审查结论与修复波派发记录
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+commit ddd12ff46a8e2c4366c6dd25fbfc2a71cab69c45dc235db693bd4df0a7e44755
+Author: lessiskou <109149281+lessiskou@users.noreply.github.com>
+Date:   Tue Dec 15 15:59:15 2026 +0800
+
+    chore: 最终审查派发与合并门禁记录
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+## Files changed
+ .../2026-12-14-claude-code-web-cockpit/progress.md |  11 ++
+ server/app.ts                                      |  46 +++++++-
+ server/runtime/manager.ts                          |  41 ++++---
+ server/session-catalog.ts                          |   8 +-
+ tests/server/app-integration.test.ts               | 120 ++++++++++++++++++++-
+ tests/server/app.test.ts                           |  29 ++++-
+ tests/server/manager.test.ts                       |  99 +++++++++++++++++
+ tests/server/session-catalog.test.ts               |  47 ++++++++
+ web/src/App.test.tsx                               |  47 +++++++-
+ web/src/App.tsx                                    |   2 +
+ web/src/store.test.ts                              |  79 ++++++++++++++
+ web/src/store.ts                                   |  60 +++++++++--
+ 12 files changed, 557 insertions(+), 32 deletions(-)
+
+## Diff
+diff --git a/.superpowers/sdd/2026-12-14-claude-code-web-cockpit/progress.md b/.superpowers/sdd/2026-12-14-claude-code-web-cockpit/progress.md
+index 866f86d..eb013a3 100644
+--- a/.superpowers/sdd/2026-12-14-claude-code-web-cockpit/progress.md
++++ b/.superpowers/sdd/2026-12-14-claude-code-web-cockpit/progress.md
+@@ -231,20 +231,31 @@ Preflight verdict: no unresolved task/global conflict remains after the rulings
+ - Task 15: complete (commits 0d2b64c..20cefeb, review clean after 1 fix round).
+ - Task 16: brief `task-16-brief.md` (184 lines) read: integration tests `tests/server/app-integration.test.ts` (9 scenarios: bootstrap+list, create/prompt/stream, permission round trip, reconnect while pending, interrupt with queue, handoff, file API, refresh scope, history pagination), extend `tests/helpers/fake-sdk.ts` as needed, fix wiring gaps in owning services, README.md, merge gate, 13-item manual checklist (real proxy/browser — non-interactive env: record honestly what was not executed; human step), final commit `git add -A README.md tests server web shared package.json package-lock.json` message `test: 补齐全链路集成测试与使用文档`. Dispatched to implementer `a4931bbeb5aa2acc4` (general-purpose, sonnet); BASE `77d04c1`; report `task-16-report.md`. Dispatch carries: reuse existing server test harness patterns; pristine test output; fix wiring gaps in owning services never weaken assertions; preserve ruling WS sequence; temp state path; README in Chinese with all brief items + 13-item checklist verbatim; manual checklist NOT executed (non-interactive env) — state honestly; final commit scope per plan Step 8 without staging .superpowers scratch. Waiting.
+ - Task 16: implementer `a4931bbeb5aa2acc4` DONE_WITH_CONCERNS, commit `ce82f07` (`test: 补齐全链路集成测试与使用文档`; 3 files: README.md new 108 lines, tests/helpers/fake-sdk.ts +3/−1 (interruptCalls counter), tests/server/app-integration.test.ts new 822 lines 9 scenarios; package.json unchanged). Report `task-16-report.md`: 9/9 scenarios pass (fresh temp workspace + temp homeDir, dev:true, buildApp(context,{logger:false}), IntegrationSdk extends FakeSdkAdapter, in-memory hub clients); merge gate all exit 0 (server 16/157 + web 16/145 = 302 tests, no unhandled rejections/open handles; build exit 0 with pre-existing chunk warning). Concerns: (1) 13-item manual checklist NOT executed (non-interactive env, no proxy/browser; human step, honestly recorded in README); (2) no wiring gap exposed — integration suite passed on first run, so brief Step 2 RED could not be demonstrated honestly; no code changed, no assertions weakened; (3) exact `npm test -- tests/server/app-integration.test.ts` exits 1 because root `test` script chains server+web vitest and npm appends filter to final (web) command; focused run via `npx vitest run --config vitest.config.ts tests/server/app-integration.test.ts` 9/9; (4) pre-existing Vite chunk warning. Handling: concerns are observations (per handling-reports DONE_WITH_CONCERNS) → proceed to review. Review package `review-77d04c1..ce82f07.diff` (2 commits incl ledger chore 5ab190f, 46 KB); reviewer `a22aeb8a433129b02` (sonnet) dispatched. Waiting.
+ - Task 16: reviewer `a22aeb8a433129b02` (sonnet) returned Spec ✅ / **Approved**; no Critical/Important. All 9 scenarios present + non-vacuous through real wiring (createContext/buildApp/WsHub/routes, real canUseTool path; verify-paths cited); test isolation verified (temp homeDir/workspace, dev:true, logger:false, teardown); README matches brief (all items, 10 scripts vs package.json:9-20 verbatim, 13-item checklist verbatim, 5 limitations); commit scope/trailer right. ⚠️ manual checklist not executed (honest; human step — no code defect). Concern #3 confirmed pre-existing `package.json:16` chained-config ergonomics, not a task defect.
+ - Task 16: minor (deferred): scenario 1 duplicates scenario 8's three-session seed + refresh assertion near-verbatim (~90 lines) — extract shared helper to avoid fixture drift.
+ - Task 16: minor (deferred): "no queued prompt executes" check relies on 20 ms setTimeout (works because queue cleared synchronously on interrupt); assert queue/runtime state directly or await input stream end.
+ - Task 16: minor (deferred): integration attaches clients via hub.addClient/handleMessage — actual WS upgrade/serialization path in server/app.ts not integration-covered (matches brief Interfaces; coverage note for final review).
+ - Task 16: minor (deferred): `npm test -- tests/<file>` exits 1 due to chained configs (`package.json:16`) — ergonomics issue; focused command is `npx vitest run --config vitest.config.ts <file>`.
+ - Task 16: complete (commits 77d04c1..ce82f07, review clean).
+ - FINAL: all 16 tasks complete. Proceeding to final whole-branch review per final-review.md. Plan closing section `## Self-Review Notes` (plan lines 1805-1808) read — author notes only, no checks named. MERGE_BASE `a69a01828f0faec9b3c33a13f9bace19425b347e51ada8453c448c2c3e4e25b5`; branch 39 commits pre-ledger-commit. Manual 13-item checklist remains a human step (non-interactive env).
++- FINAL: controller ran automated merge gate on c72be4e: `npm run lint && npm run typecheck && npm test && npm run build` → GATE EXIT=0 (lint clean, typecheck clean, server 16 files/157 tests, web 16 files/145 tests, build ✓ built; only pre-existing Shiki chunk warning). Manual 13-item checklist NOT executed (non-interactive env, no proxy/browser) — human step.
++- FINAL review: script package `review-a69a018..c72be4e.diff` (40 commits, 2.3 MB incl .superpowers workspace artifacts + docs + package-lock); controller built filtered code-only package `review-final-code-only.diff` (84 files, +20456 lines, 712 KB, excludes .superpowers/docs/package-lock) as primary. Dispatched to `aca5a48517c1335bf` (opus — most capable available) with code-reviewer.md template + ledger deferred-minors/rulings triage requirement. Waiting.
++- FINAL review result (`aca5a48517c1335bf`, opus): **Ready to merge? With fixes** — 0 Critical, 5 Important (all controller-verified in source):
++  - I1 `mergeHistory` (store.ts:367-390) reorders previously loaded older history on reselect/reconnect: older items not in latest page treated as live tail → `[50..249, 0..49]`; offset reset; prependHistory dedupe can't repair; persists until reload. Fix: track loaded history window separately from live tail; add store test latest→prepend→merge; also clear stale streaming buffer on reconnect fetch (reviewer Minor 1).
++  - I2 Composer draft shared across sessions (Composer.tsx:58-61, App.tsx:423-433 no key): draft typed in A can be sent to B's session context. Fix: `key={selectedSessionId ?? 'none'}` or per-session draft map; reset warningOpen/pendingTextRef; test session switch clears textarea. (Reviewer elevated Task 13 deferred minor to FIX BEFORE MERGE.)
++  - I3 Errored runtimes never released (manager.ts:306-334,460-488,490-510; runtime.ts:354-374,458-484): releaseAllIdle/sweep/enforceWarmLimit only consider status==='idle'; error entries accumulate live child processes beyond warm cap until restart. Fix: treat inactive error runtimes as releasable candidates (lastActivityAt) in sweep/releaseAllIdle/evict; tests.
++  - I4 SessionCatalog reports `runtimeActive: true` for inactive errored runtimes (session-catalog.ts:252-260,297-308 vs manager.ts:107-114,254-268; runtimeActive false per manager.test.ts:610-639): enables bypass/handoff UI actions manager rejects; undermines Ruling 49 UI guarantee. Fix: lite should carry entry.runtime.runtimeActive; catalog test.
++  - I5 WS upgrade accepts any Origin/Host (app.ts:59-70): arbitrary web page can drive local cockpit (bootstrap, create_session/prompt, answer own permissions) despite loopback binding. Fix: validate Host is loopback (127.0.0.1/localhost + port) and Origin when present against app origin + dev origin(s) (Vite proxy http://localhost:5173), allow absent Origin for CLI; destroy/reject otherwise; upgrade integration test incl. both allowed origins + absent Origin + rejected origin.
++  - Reviewer deferred-minors triage: 91 items (55 explicit lines + 36 earlier parenthetical) — all OK TO DEFER except Composer draft elevated (=I2). All 18 rulings consistent with code; Ruling 49 caveat is I4. Reviewer Minor issues (stale streaming buffer, queued bubble after interrupt, handoff modal error hidden, raw MIME inline, runtime_error overwrites status, npmmirror lockfile) — Minor 1 folded into I1; rest deferred.
++  - Final-review fix wave: ONE fix subagent with complete findings list I1–I5 dispatched: `a249780b0cc935ee1` (sonnet); FIX_BASE `c72be4e` (head the final review saw); report `final-fix-report.md`. Waiting.
++- Final-review fix wave attempt 1: `a249780b0cc935ee1` terminated by API 402 (Insufficient Balance, deepseek route) immediately after start — no work landed (verified: HEAD f38abe9 unchanged, no final-fix-report.md, tree clean except pre-existing brief mods). Re-dispatched fresh fix-wave implementer `a40311275ee55d0ae` (sonnet), same findings list. Waiting.
+ 
+ ## Resume state (user request, 2026-12-15)
+ 
+ - Progress: Tasks 1–8 complete and reviewed clean. Task 9 is IN PROGRESS and unreviewed; WIP commit `f441dad` sits on top of BASE `31bfd6c`.
+ - Current HEAD `f441dad` (WIP). Branch `worktree-claude-code-web-cockpit`, repo `D:\Documents\GitHub\less-claude-web`.
+ - Baseline before Task 9: at `31bfd6c`, lint 0, typecheck 0, 118/118 tests (13 files).
+ - Task 9 resume options: (a) same machine/session — resume implementer `adc8de5f5bb88d181` with "continue Task 9 from WIP f441dad"; (b) fresh implementer — dispatch with BASE `31bfd6c`, brief `task-9-brief.md`, report `task-9-report.md`, carrying WIP `f441dad` as existing work to verify/finish (manual Step 6, full suite, report, final commit). Task 9 review range is `31bfd6c..final-head` and includes the WIP commit.
+ - Task 9 WIP issue to rule on resume: app test output is noisy because `Fastify({ logger: config.dev })` runs with tests' `dev:true`; test output must be pristine. Options: add an explicit logger flag to `buildApp` (e.g. `buildApp(context, { logger? })`) or default logger off in tests.
+ - Task 8 minors deferred and ⚠️ resolutions are listed above; the final whole-branch review must triage them.
+ - Briefs: task-1..16 all exist in this workspace (14: 183 lines, 15: 166, 16: 184).
+diff --git a/server/app.ts b/server/app.ts
+index 2cd666f..52acc75 100644
+--- a/server/app.ts
++++ b/server/app.ts
+@@ -1,20 +1,60 @@
+ import fastifyStatic from '@fastify/static';
+ import Fastify, { type FastifyInstance } from 'fastify';
+ import { WebSocketServer, type RawData } from 'ws';
+ import { WS_PATH, type ClientMessage, type ServerEvent } from '../shared/types';
+ import type { AppContext } from './context';
+ import { registerFsRoutes } from './routes/fs-routes';
+ import { registerSessionRoutes } from './routes/session-routes';
+ 
+ const BAD_REQUEST_MESSAGE = '请求格式无效。';
+ 
++/** 允许出现在 WS 升级 Host/Origin 中的回环主机名（端口不限，覆盖 dev 代理 5173）。 */
++const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '::1']);
++
++function isLoopbackHostname(hostname: string): boolean {
++  return LOOPBACK_HOSTNAMES.has(hostname.replace(/^\[|\]$/g, '').toLowerCase());
++}
++
++function firstHeaderValue(value: string | string[] | undefined): string | undefined {
++  return Array.isArray(value) ? value[0] : value;
++}
++
++/**
++ * 浏览器 WebSocket 握手不受同源策略约束：升级前校验 Host 与 Origin，
++ * 阻断 DNS 重绑定与恶意网页驱动本机驾驶舱。Host 必须指向回环地址；
++ * Origin 缺省视为非浏览器客户端（CLI 工具）放行，存在时也必须指向回环地址
++ * （覆盖应用自身 127.0.0.1:3000 与 dev 代理 http://localhost:5173 等来源）。
++ */
++export function isAllowedUpgrade(headers: { host?: string; origin?: string }): boolean {
++  const host = headers.host;
++  if (host === undefined || host.length === 0) {
++    return false;
++  }
++  try {
++    if (!isLoopbackHostname(new URL(`http://${host}`).hostname)) {
++      return false;
++    }
++  } catch {
++    return false;
++  }
++  const origin = headers.origin;
++  if (origin === undefined) {
++    return true;
++  }
++  try {
++    return isLoopbackHostname(new URL(origin).hostname);
++  } catch {
++    return false;
++  }
++}
++
+ function pathOf(url: string | undefined): string {
+   if (url === undefined || url.length === 0) {
+     return '/';
+   }
+   const queryIndex = url.indexOf('?');
+   return queryIndex === -1 ? url : url.slice(0, queryIndex);
+ }
+ 
+ function isApiPath(pathname: string): boolean {
+   return pathname === '/api' || pathname.startsWith('/api/');
+@@ -53,21 +93,25 @@ function parseClientMessage(data: RawData, isBinary: boolean): ClientMessage | u
+   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+     return undefined;
+   }
+   return parsed as ClientMessage;
+ }
+ 
+ function registerWsUpgrade(app: FastifyInstance, context: AppContext): void {
+   const wss = new WebSocketServer({ noServer: true });
+ 
+   app.server.on('upgrade', (request, socket, head) => {
+-    if (pathOf(request.url) !== WS_PATH) {
++    const allowed = isAllowedUpgrade({
++      host: firstHeaderValue(request.headers.host),
++      origin: firstHeaderValue(request.headers.origin),
++    });
++    if (pathOf(request.url) !== WS_PATH || !allowed) {
+       socket.destroy();
+       return;
+     }
+     wss.handleUpgrade(request, socket, head, (ws) => {
+       wss.emit('connection', ws, request);
+     });
+   });
+ 
+   wss.on('connection', (ws) => {
+     let clientId: string | undefined;
+diff --git a/server/runtime/manager.ts b/server/runtime/manager.ts
+index 435b0af..b27c344 100644
+--- a/server/runtime/manager.ts
++++ b/server/runtime/manager.ts
+@@ -1,30 +1,29 @@
+-import type { PermissionMode, ServerEvent, SessionStatus } from '../../shared/types';
++import type { ManagedStatus, PermissionMode, ServerEvent, SessionStatus } from '../../shared/types';
+ import {
+   IDLE_RELEASE_MS,
+   NO_CLIENT_RELEASE_MS,
+   SWEEP_INTERVAL_MS,
+   WARM_RUNTIME_LIMIT,
+ } from '../config';
+ import type { SdkAdapter } from '../sdk/adapter';
+ import type { RuntimeSessionLite } from '../session-catalog';
+ import type { StateStore } from '../state-store';
+ import {
+   SessionRuntime,
+   type PermissionsPort,
+   type RuntimeCallbacks,
+   type RuntimeState,
+   type SessionRuntimeOptions,
+ } from './runtime';
+ 
+ export interface RuntimeInfo extends RuntimeSessionLite {
+-  runtimeActive: boolean;
+   model?: string;
+   lastReleasedAt?: number;
+ }
+ 
+ export interface RuntimeManagerDeps {
+   sdk: Pick<SdkAdapter, 'startQuery'>;
+   state: Pick<StateStore, 'isWebSession' | 'getPreferences' | 'addWebSession' | 'setPreferences'>;
+   permissions: PermissionsPort;
+   emit: (event: ServerEvent) => void;
+   now?: () => number;
+@@ -100,24 +99,21 @@ export class RuntimeManager {
+         void this.sweep(this.now()).catch(() => undefined);
+       }, this.sweepIntervalMs);
+       unrefTimer(timer);
+       this.sweepTimer = timer;
+     }
+   }
+ 
+   getInfo(sessionId: string): RuntimeInfo | null {
+     const entry = this.runtimes.get(sessionId);
+     if (entry === undefined) return null;
+-    return {
+-      ...this.buildLite(sessionId, entry),
+-      runtimeActive: entry.runtime.runtimeActive,
+-    };
++    return this.buildLite(sessionId, entry);
+   }
+ 
+   listRuntimeSessions(): RuntimeSessionLite[] {
+     const sessions: RuntimeSessionLite[] = [];
+     for (const [sessionId, entry] of this.runtimes) {
+       sessions.push(this.buildLite(sessionId, entry));
+     }
+     return sessions;
+   }
+ 
+@@ -296,44 +292,52 @@ export class RuntimeManager {
+     const timer = setTimeout(() => {
+       this.noClientTimer = null;
+       if (!this.closed && this.clientCount === 0) {
+         void this.releaseAllIdle().catch(() => undefined);
+       }
+     }, this.noClientReleaseMs);
+     unrefTimer(timer);
+     this.noClientTimer = timer;
+   }
+ 
++  /**
++   * 可释放的状态：idle 与 error（回合已结束，运行时不再持有活动回合）。
++   * running / waiting_permission 有活动回合，绝不主动释放。
++   */
++  private isReleasableStatus(status: ManagedStatus): boolean {
++    return status === 'idle' || status === 'error';
++  }
++
+   async releaseAllIdle(): Promise<void> {
+-    const candidates = [...this.runtimes.entries()].filter(
+-      ([, entry]) => entry.runtime.status === 'idle',
++    const candidates = [...this.runtimes.entries()].filter(([, entry]) =>
++      this.isReleasableStatus(entry.runtime.status),
+     );
+     for (const [sessionId, entry] of candidates) {
+       await this.withLock(sessionId, async () => {
+         const current = this.runtimes.get(sessionId);
+-        if (current !== entry || current.runtime.status !== 'idle') return;
++        if (current !== entry || !this.isReleasableStatus(current.runtime.status)) return;
+         await this.releaseRuntime(sessionId);
+       });
+     }
+   }
+ 
+   async sweep(now: number): Promise<void> {
+     const candidates = [...this.runtimes.entries()].filter(
+       ([, entry]) =>
+-        entry.runtime.status === 'idle' &&
++        this.isReleasableStatus(entry.runtime.status) &&
+         now - entry.runtime.lastActivityAt >= this.idleReleaseMs,
+     );
+     for (const [sessionId, entry] of candidates) {
+       await this.withLock(sessionId, async () => {
+         const current = this.runtimes.get(sessionId);
+         if (current !== entry) return;
+-        if (current.runtime.status !== 'idle') return;
++        if (!this.isReleasableStatus(current.runtime.status)) return;
+         if (now - current.runtime.lastActivityAt < this.idleReleaseMs) return;
+         await this.releaseRuntime(sessionId);
+       });
+     }
+   }
+ 
+   async shutdown(): Promise<void> {
+     this.closed = true;
+     if (this.sweepTimer !== null) {
+       clearInterval(this.sweepTimer);
+@@ -399,20 +403,22 @@ export class RuntimeManager {
+     this.runtimes.set(input.sessionId, entry);
+     return runtime;
+   }
+ 
+   private buildLite(sessionId: string, entry: RuntimeEntry): RuntimeSessionLite {
+     const runtime = entry.runtime;
+     const lite: RuntimeSessionLite = {
+       sessionId,
+       cwd: runtime.cwd,
+       status: runtime.status,
++      // 出错但查询已结束的运行时报告 runtimeActive:false，与会话头/交接 UI 的判定一致。
++      runtimeActive: runtime.runtimeActive,
+       permissionMode: runtime.permissionMode,
+       queuedCount: runtime.queuedCount,
+       lastActivityAt: runtime.lastActivityAt,
+     };
+     if (runtime.model !== undefined) lite.model = runtime.model;
+     if (entry.titleHint !== undefined) lite.titleHint = entry.titleHint;
+     return lite;
+   }
+ 
+   private emitRuntimeState(sessionId: string, state: RuntimeState): void {
+@@ -485,32 +491,41 @@ export class RuntimeManager {
+     if (model !== undefined) event.model = model;
+     this.emit(event);
+     this.runtimes.delete(sessionId);
+   }
+ 
+   private async enforceWarmLimit(): Promise<void> {
+     while (this.runtimes.size > this.warmLimit) {
+       let victimId: string | null = null;
+       let victimActivity = Number.POSITIVE_INFINITY;
+       for (const [sessionId, entry] of this.runtimes) {
+-        if (entry.runtime.status !== 'idle') continue;
++        // 只跳过有活动回合的状态；出错（回合已结束）的运行时同样可被淘汰。
++        if (entry.runtime.status === 'running' || entry.runtime.status === 'waiting_permission') {
++          continue;
++        }
+         const activity = entry.runtime.lastActivityAt;
+         if (victimId === null || activity < victimActivity) {
+           victimId = sessionId;
+           victimActivity = activity;
+         }
+       }
+       if (victimId === null) return;
+       const targetId = victimId;
+       await this.withLock(targetId, async () => {
+         const current = this.runtimes.get(targetId);
+-        if (current === undefined || current.runtime.status !== 'idle') return;
++        if (
++          current === undefined ||
++          current.runtime.status === 'running' ||
++          current.runtime.status === 'waiting_permission'
++        ) {
++          return;
++        }
+         await this.releaseRuntime(targetId);
+       });
+     }
+   }
+ 
+   private emitSdkError(sessionId: string, error: unknown): void {
+     const message = error instanceof Error ? error.message : String(error);
+     this.emit({
+       type: 'error',
+       sessionId,
+diff --git a/server/session-catalog.ts b/server/session-catalog.ts
+index c5d0877..246ee56 100644
+--- a/server/session-catalog.ts
++++ b/server/session-catalog.ts
+@@ -8,20 +8,22 @@ import type {
+   SessionStatus,
+   SessionSummary,
+ } from '../shared/types';
+ import type { SdkAdapter } from './sdk/adapter';
+ import type { StateStore } from './state-store';
+ 
+ export interface RuntimeSessionLite {
+   sessionId: string;
+   cwd: string;
+   status: ManagedStatus;
++  /** 运行时是否持有活动查询；出错但查询已结束的运行时为 false。 */
++  runtimeActive: boolean;
+   model?: string;
+   permissionMode: PermissionMode;
+   queuedCount: number;
+   lastActivityAt: number;
+   titleHint?: string;
+ }
+ 
+ export interface SessionCatalogDeps {
+   sdk: Pick<SdkAdapter, 'listSessions' | 'getSessionInfo'>;
+   state: Pick<StateStore, 'listWebSessionIds' | 'isWebSession' | 'getPreferences'>;
+@@ -248,21 +250,23 @@ export class SessionCatalog {
+       nonEmpty(info.firstPrompt) ??
+       nonEmpty(runtime?.titleHint) ??
+       DEFAULT_TITLE;
+ 
+     const summary: SessionSummary = {
+       sessionId,
+       title,
+       lastModified: info.lastModified,
+       source: this.sourceOf(entry, isWeb),
+       status,
+-      runtimeActive: runtime !== undefined,
++      // 与 RuntimeManager 的判定一致：出错且查询已结束的运行时不算活跃，
++      // 否则 UI 会放开 bypass/交接操作而被管理器拒绝。
++      runtimeActive: runtime !== undefined ? runtime.runtimeActive : false,
+       queuedCount: runtime !== undefined ? runtime.queuedCount : 0,
+     };
+ 
+     const summaryText = nonEmpty(info.summary);
+     if (summaryText !== undefined) {
+       summary.summary = summaryText;
+     }
+     const firstPrompt = nonEmpty(info.firstPrompt);
+     if (firstPrompt !== undefined) {
+       summary.firstPrompt = firstPrompt;
+@@ -296,21 +300,21 @@ export class SessionCatalog {
+ 
+   private summarizeRuntimeOnly(runtime: RuntimeSessionLite): SessionSummary {
+     const isWeb = this.deps.state.isWebSession(runtime.sessionId);
+     const summary: SessionSummary = {
+       sessionId: runtime.sessionId,
+       title: nonEmpty(runtime.titleHint) ?? DEFAULT_TITLE,
+       lastModified: runtime.lastActivityAt,
+       source: isWeb ? 'web' : 'external',
+       status: runtime.status,
+       permissionMode: runtime.permissionMode,
+-      runtimeActive: true,
++      runtimeActive: runtime.runtimeActive,
+       queuedCount: runtime.queuedCount,
+     };
+ 
+     const cwd = nonEmpty(runtime.cwd);
+     if (cwd !== undefined) {
+       summary.cwd = cwd;
+     }
+     const model = nonEmpty(runtime.model);
+     if (model !== undefined) {
+       summary.model = model;
+diff --git a/tests/server/app-integration.test.ts b/tests/server/app-integration.test.ts
+index 663ebf5..ef2dd73 100644
+--- a/tests/server/app-integration.test.ts
++++ b/tests/server/app-integration.test.ts
+@@ -1,16 +1,18 @@
+ import fs from 'node:fs/promises';
+ import os from 'node:os';
+ import path from 'node:path';
+-import { randomUUID } from 'node:crypto';
++import http from 'node:http';
++import { randomBytes, randomUUID } from 'node:crypto';
+ import type { FastifyInstance } from 'fastify';
+ import { afterEach, describe, expect, it, vi } from 'vitest';
++import { WebSocket } from 'ws';
+ import type { SDKMessage, SDKSessionInfo, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
+ import { buildApp } from '../../server/app';
+ import { loadConfig } from '../../server/config';
+ import { createContext, type AppContext } from '../../server/context';
+ import type {
+   RuntimeQueryHandle,
+   RuntimeQueryInput,
+ } from '../../server/sdk/adapter';
+ import {
+   HISTORY_PAGE_SIZE,
+@@ -813,10 +815,126 @@ describe('app integration', () => {
+     expect(page.hasMore).toBe(true);
+     expect(page.items).toHaveLength(HISTORY_PAGE_SIZE);
+     expect(page.items[0]).toEqual({ kind: 'user', id: 'u-50', text: 'message 50' });
+     expect(page.items[HISTORY_PAGE_SIZE - 1]).toEqual({
+       kind: 'user',
+       id: 'u-249',
+       text: 'message 249',
+     });
+   });
+ });
++
++interface UpgradeProbeResult {
++  opened: boolean;
++  bootstrapReceived: boolean;
++}
++
++/** 真实 WS 握手探针：记录是否完成升级以及是否收到自动 bootstrap。 */
++function probeUpgrade(
++  url: string,
++  headers: Record<string, string> | undefined,
++  timeoutMs = 4000,
++): Promise<UpgradeProbeResult> {
++  return new Promise((resolve) => {
++    let opened = false;
++    let bootstrapReceived = false;
++    let settled = false;
++    const ws = new WebSocket(url, headers === undefined ? undefined : { headers });
++    const timer = setTimeout(() => finish(), timeoutMs);
++    function finish(): void {
++      if (settled) {
++        return;
++      }
++      settled = true;
++      clearTimeout(timer);
++      ws.removeAllListeners();
++      ws.terminate();
++      resolve({ opened, bootstrapReceived });
++    }
++    ws.on('open', () => {
++      opened = true;
++    });
++    ws.on('message', (data) => {
++      if (String(data).includes('"type":"bootstrap"')) {
++        bootstrapReceived = true;
++        finish();
++      }
++    });
++    ws.on('error', () => finish());
++    ws.on('close', () => finish());
++  });
++}
++
++/** 手工构造的 HTTP/1.1 升级请求（可指定 Host 头）；返回服务端是否完成 101 升级。 */
++function rawUpgradeAccepted(port: number, hostHeader: string): Promise<boolean> {
++  return new Promise((resolve) => {
++    let settled = false;
++    const timer = setTimeout(() => finish(false), 4000);
++    function finish(value: boolean): void {
++      if (settled) {
++        return;
++      }
++      settled = true;
++      clearTimeout(timer);
++      resolve(value);
++    }
++    const req = http.request({
++      host: '127.0.0.1',
++      port,
++      path: '/ws',
++      headers: {
++        Host: hostHeader,
++        Connection: 'Upgrade',
++        Upgrade: 'websocket',
++        'Sec-WebSocket-Version': '13',
++        'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
++      },
++    });
++    req.on('upgrade', (_res, socket) => {
++      finish(true);
++      socket.destroy();
++    });
++    req.on('response', (res) => {
++      finish(false);
++      res.destroy();
++    });
++    req.on('error', () => finish(false));
++    req.end();
++  });
++}
++
++async function listenPort(harness: IntegrationHarness): Promise<number> {
++  await harness.app.listen({ port: 0, host: '127.0.0.1' });
++  const address = harness.app.server.address();
++  if (address === null || typeof address === 'string') {
++    throw new Error('监听地址未就绪');
++  }
++  return address.port;
++}
++
++describe('WS upgrade Host/Origin 校验（真实套接字）', () => {
++  it('放行回环 Origin（dev/app）与无 Origin 的客户端并下发 bootstrap，拒绝外部 Origin', async () => {
++    const h = await createHarness();
++    const url = `ws://127.0.0.1:${await listenPort(h)}/ws`;
++
++    const devOrigin = await probeUpgrade(url, { origin: 'http://localhost:5173' });
++    expect(devOrigin).toEqual({ opened: true, bootstrapReceived: true });
++
++    const appOrigin = await probeUpgrade(url, { origin: 'http://127.0.0.1:3000' });
++    expect(appOrigin).toEqual({ opened: true, bootstrapReceived: true });
++
++    const noOrigin = await probeUpgrade(url, undefined);
++    expect(noOrigin).toEqual({ opened: true, bootstrapReceived: true });
++
++    const evilOrigin = await probeUpgrade(url, { origin: 'http://evil.example.com' });
++    expect(evilOrigin).toEqual({ opened: false, bootstrapReceived: false });
++  });
++
++  it('拒绝非回环 Host 的升级请求（DNS 重绑定），回环 Host 正常完成升级', async () => {
++    const h = await createHarness();
++    const port = await listenPort(h);
++
++    expect(await rawUpgradeAccepted(port, 'evil.example.com')).toBe(false);
++    expect(await rawUpgradeAccepted(port, '127.0.0.1')).toBe(true);
++    expect(await rawUpgradeAccepted(port, 'localhost:3000')).toBe(true);
++  });
++});
+diff --git a/tests/server/app.test.ts b/tests/server/app.test.ts
+index 6279bde..3d32bd4 100644
+--- a/tests/server/app.test.ts
++++ b/tests/server/app.test.ts
+@@ -1,17 +1,17 @@
+ import fs from 'node:fs/promises';
+ import os from 'node:os';
+ import path from 'node:path';
+ import type { SDKSessionInfo, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
+ import type { FastifyInstance } from 'fastify';
+-import { afterEach, expect, it } from 'vitest';
+-import { buildApp } from '../../server/app';
++import { afterEach, describe, expect, it } from 'vitest';
++import { buildApp, isAllowedUpgrade } from '../../server/app';
+ import { loadConfig } from '../../server/config';
+ import { createContext, type AppContext } from '../../server/context';
+ import type { BootstrapPayload, HistoryPage } from '../../shared/types';
+ import { FakeSdkAdapter } from '../helpers/fake-sdk';
+ 
+ type SeedSession = SDKSessionInfo & { programmatic?: boolean };
+ 
+ const KNOWN_SESSION_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+ const KNOWN_CWD = 'C:/proj/a';
+ 
+@@ -148,10 +148,35 @@ it('serves session history and maps missing or malformed requests', async () =>
+   expect(badLimit.statusCode).toBe(400);
+   expect(badLimit.json()).toEqual({ error: 'bad_request' });
+ 
+   const badOffset = await app.inject({
+     method: 'GET',
+     url: `/api/sessions/${KNOWN_SESSION_ID}/messages?offset=-1`,
+   });
+   expect(badOffset.statusCode).toBe(400);
+   expect(badOffset.json()).toEqual({ error: 'bad_request' });
+ });
++
++describe('WS upgrade Host/Origin 校验', () => {
++  it('放行回环 Host 搭配 dev/app Origin 或无 Origin 的升级', () => {
++    expect(isAllowedUpgrade({ host: '127.0.0.1:3000', origin: 'http://localhost:5173' })).toBe(true);
++    expect(isAllowedUpgrade({ host: 'localhost:5173', origin: 'http://127.0.0.1:5173' })).toBe(true);
++    expect(isAllowedUpgrade({ host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' })).toBe(true);
++    expect(isAllowedUpgrade({ host: 'localhost:3000', origin: 'http://localhost:3000' })).toBe(true);
++    // 无 Origin：非浏览器 CLI 客户端放行。
++    expect(isAllowedUpgrade({ host: '127.0.0.1:3000' })).toBe(true);
++    expect(isAllowedUpgrade({ host: 'localhost:3000' })).toBe(true);
++  });
++
++  it('拒绝外部 Origin、非回环 Host（DNS 重绑定）与缺失 Host', () => {
++    expect(
++      isAllowedUpgrade({ host: '127.0.0.1:3000', origin: 'http://evil.example.com' }),
++    ).toBe(false);
++    expect(
++      isAllowedUpgrade({ host: 'evil.example.com', origin: 'http://evil.example.com' }),
++    ).toBe(false);
++    expect(isAllowedUpgrade({ host: '127.0.0.1:3000', origin: 'null' })).toBe(false);
++    expect(isAllowedUpgrade({ host: '127.0.0.1:3000', origin: 'not a url' })).toBe(false);
++    expect(isAllowedUpgrade({ origin: 'http://127.0.0.1:3000' })).toBe(false);
++    expect(isAllowedUpgrade({})).toBe(false);
++  });
++});
+diff --git a/tests/server/manager.test.ts b/tests/server/manager.test.ts
+index e070c5e..4810111 100644
+--- a/tests/server/manager.test.ts
++++ b/tests/server/manager.test.ts
+@@ -452,20 +452,119 @@ describe('RuntimeManager', () => {
+     secondQuery.pushMessage(resultMessage('sweep-2', 'res-2'));
+     await settleUntil(() => h.manager.getInfo('sweep-2')?.status === 'idle');
+     const activityAt = h.manager.getInfo('sweep-2')!.lastActivityAt;
+ 
+     await h.manager.sweep(activityAt + 14 * 60_000);
+     expect(h.manager.listRuntimeSessions()).toHaveLength(1);
+     await h.manager.sweep(activityAt + 15 * 60_000);
+     expect(h.manager.listRuntimeSessions()).toHaveLength(0);
+   });
+ 
++  it('sweeps an errored runtime after the idle timeout but not before', async () => {
++    const h = await createHarness();
++    await h.manager.createSession({
++      sessionId: 'sweep-err',
++      cwd: 'C:/project',
++      prompt: 'hi',
++      clientMessageId: 'c-1',
++    });
++    const query = await waitForQuery(h.sdk, 0, 1);
++    query.pushMessage(errorResultMessage('sweep-err', 'res-err'));
++    await settleUntil(() => h.manager.getInfo('sweep-err')?.status === 'error');
++    const activityAt = h.manager.getInfo('sweep-err')!.lastActivityAt;
++
++    await h.manager.sweep(activityAt + 14 * 60_000);
++    expect(h.manager.getInfo('sweep-err')).not.toBeNull();
++
++    await h.manager.sweep(activityAt + 15 * 60_000);
++    await settleUntil(() => h.manager.getInfo('sweep-err') === null);
++    expect(h.manager.listRuntimeSessions()).toHaveLength(0);
++    expect(h.sdk.inputs[0]!.options.abortController.signal.aborted).toBe(true);
++    expect(sessionStates(h.events, 'sweep-err').at(-1)).toMatchObject({
++      status: 'idle',
++      runtimeActive: false,
++    });
++  });
++
++  it('releases an errored runtime with the no-client release', async () => {
++    vi.useFakeTimers();
++    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
++    const h = await createHarness();
++
++    await h.manager.createSession({
++      sessionId: 'nc-err',
++      cwd: 'C:/project',
++      prompt: 'hi',
++      clientMessageId: 'c-1',
++    });
++    const query = await waitForQuery(h.sdk, 0, 1);
++    query.pushMessage(errorResultMessage('nc-err', 'res-err'));
++    await settleUntil(() => h.manager.getInfo('nc-err')?.status === 'error');
++
++    h.manager.setClientCount(0);
++    await vi.advanceTimersByTimeAsync(29_999);
++    expect(h.manager.getInfo('nc-err')).not.toBeNull();
++
++    await vi.advanceTimersByTimeAsync(1);
++    await settleUntil(() => h.manager.getInfo('nc-err') === null);
++    expect(h.manager.listRuntimeSessions()).toHaveLength(0);
++    expect(h.sdk.inputs[0]!.options.abortController.signal.aborted).toBe(true);
++  });
++
++  it('evicts an errored runtime when enforcing the warm cap', async () => {
++    let clock = 1000;
++    const h = await createHarness({ now: () => clock });
++
++    clock += 1000;
++    await h.manager.createSession({
++      sessionId: 'cap-err',
++      cwd: 'C:/p0',
++      prompt: 'p0',
++      clientMessageId: 'c-0',
++    });
++    const errQuery = await waitForQuery(h.sdk, 0, 1);
++    errQuery.pushMessage(errorResultMessage('cap-err', 'res-err'));
++    await settleUntil(() => h.manager.getInfo('cap-err')?.status === 'error');
++
++    for (let i = 0; i < 5; i += 1) {
++      clock += 1000;
++      await h.manager.createSession({
++        sessionId: `cap-idle-${i}`,
++        cwd: `C:/p${i + 1}`,
++        prompt: `p${i + 1}`,
++        clientMessageId: `c-${i + 1}`,
++      });
++      const handle = await waitForQuery(h.sdk, i + 1, 1);
++      clock += 1000;
++      handle.pushMessage(resultMessage(`cap-idle-${i}`, `res-${i}`));
++      await settleUntil(() => h.manager.getInfo(`cap-idle-${i}`)?.status === 'idle');
++    }
++    expect(h.manager.listRuntimeSessions()).toHaveLength(6);
++
++    clock += 1000;
++    await h.manager.createSession({
++      sessionId: 'cap-new',
++      cwd: 'C:/p6',
++      prompt: 'p6',
++      clientMessageId: 'c-6',
++    });
++    await waitForQuery(h.sdk, 6, 1);
++
++    const ids = h.manager.listRuntimeSessions().map((session) => session.sessionId);
++    expect(ids).not.toContain('cap-err');
++    expect(ids).toContain('cap-idle-0');
++    expect(ids).toContain('cap-new');
++    expect(ids).toHaveLength(6);
++    expect(h.sdk.inputs[0]!.options.abortController.signal.aborted).toBe(true);
++    expect(h.sdk.inputs[1]!.options.abortController.signal.aborted).toBe(false);
++  });
++
+   it('releases idle runtimes 30s after client count drops to zero while running ones survive', async () => {
+     vi.useFakeTimers();
+     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+     const h = await createHarness();
+ 
+     await h.manager.createSession({
+       sessionId: 'client-idle',
+       cwd: 'C:/project',
+       prompt: 'idle',
+       clientMessageId: 'c-1',
+diff --git a/tests/server/session-catalog.test.ts b/tests/server/session-catalog.test.ts
+index e0e0f65..ceb061f 100644
+--- a/tests/server/session-catalog.test.ts
++++ b/tests/server/session-catalog.test.ts
+@@ -90,20 +90,21 @@ function seedCatalog(): SeededCatalog {
+ 
+   const state = new FakeState();
+   state.webSessionIds = ['web1'];
+ 
+   const runtimeRef: { list: RuntimeSessionLite[] } = {
+     list: [
+       {
+         sessionId: 'web2',
+         cwd: 'C:/proj/a',
+         status: 'running',
++        runtimeActive: true,
+         model: 'sonnet',
+         permissionMode: 'default',
+         queuedCount: 1,
+         lastActivityAt: 40,
+         titleHint: '新任务',
+       },
+     ],
+   };
+ 
+   const catalog = new SessionCatalog({
+@@ -215,20 +216,21 @@ describe('SessionCatalog', () => {
+   it('applies the runtime overlay live without requiring another refresh', async () => {
+     const { catalog, runtimeRef } = seedCatalog();
+     await catalog.refresh();
+ 
+     runtimeRef.list = [
+       ...runtimeRef.list,
+       {
+         sessionId: 'ext1',
+         cwd: 'C:/proj/a',
+         status: 'waiting_permission',
++        runtimeActive: true,
+         model: 'opus',
+         permissionMode: 'plan',
+         queuedCount: 3,
+         lastActivityAt: 45,
+       },
+     ];
+ 
+     const sessions = catalog.getSessions({ scope: 'default', includeArchived: false });
+     const ext1 = sessions.find((session) => session.sessionId === 'ext1');
+     expect(ext1).toMatchObject({
+@@ -316,28 +318,30 @@ describe('SessionCatalog', () => {
+       { sessionId: 's3', summary: 'Three', cwd: 'C:/proj/b', lastModified: 2 },
+       { sessionId: 's4', summary: 'No cwd', lastModified: 1 },
+     ] as SeedSession[];
+     const state = new FakeState();
+     const runtimeRef: { list: RuntimeSessionLite[] } = {
+       list: [
+         {
+           sessionId: 'r1',
+           cwd: 'C:/PROJ/B',
+           status: 'idle',
++          runtimeActive: true,
+           permissionMode: 'default',
+           queuedCount: 0,
+           lastActivityAt: 10,
+         },
+         {
+           sessionId: 'r2',
+           cwd: 'C:/proj/c',
+           status: 'idle',
++          runtimeActive: true,
+           permissionMode: 'default',
+           queuedCount: 0,
+           lastActivityAt: 9,
+         },
+       ],
+     };
+     const catalog2 = new SessionCatalog({ sdk, state, runtimeSessions: () => runtimeRef.list });
+     await catalog2.refresh();
+ 
+     const roots = catalog2.allowedRoots();
+@@ -376,20 +380,21 @@ describe('SessionCatalog', () => {
+   it('synthesizes runtime-only sessions as web when recorded and uses stored preferences when inactive', async () => {
+     const { catalog, state, runtimeRef } = seedCatalog();
+     state.webSessionIds = ['web1', 'web3'];
+     state.preferences.set('web1', { model: 'haiku', permissionMode: 'plan' });
+     runtimeRef.list = [
+       ...runtimeRef.list,
+       {
+         sessionId: 'web3',
+         cwd: 'C:/proj/c',
+         status: 'idle',
++        runtimeActive: true,
+         model: 'opus',
+         permissionMode: 'acceptEdits',
+         queuedCount: 0,
+         lastActivityAt: 35,
+         titleHint: '新网页会话',
+       },
+     ];
+     await catalog.refresh();
+ 
+     const sessions = catalog.getSessions({ scope: 'default', includeArchived: false });
+@@ -440,25 +445,67 @@ describe('SessionCatalog', () => {
+         lastModified: 10,
+       },
+     ] as SeedSession[];
+     const state = new FakeState();
+     const runtimeRef: { list: RuntimeSessionLite[] } = {
+       list: [
+         {
+           sessionId: 'hint-only',
+           cwd: 'C:/proj/a',
+           status: 'running',
++          runtimeActive: true,
+           permissionMode: 'default',
+           queuedCount: 0,
+           lastActivityAt: 25,
+           titleHint: 'Hint title',
+         },
+       ],
+     };
+     const catalog = new SessionCatalog({ sdk, state, runtimeSessions: () => runtimeRef.list });
+     await catalog.refresh();
+ 
+     expect(catalog.findSession('prompt-only')?.title).toBe('First prompt title');
+     expect(catalog.findSession('hint-only')?.title).toBe('Hint title');
+     expect(catalog.findSession('untitled')?.title).toBe('(无标题)');
+   });
++
++  it('reports runtimeActive:false for errored inactive runtimes in overlay and runtime-only summaries', async () => {
++    const { catalog, runtimeRef } = seedCatalog();
++    await catalog.refresh();
++
++    runtimeRef.list = [
++      {
++        sessionId: 'ext1',
++        cwd: 'C:/proj/a',
++        status: 'error',
++        runtimeActive: false,
++        permissionMode: 'default',
++        queuedCount: 0,
++        lastActivityAt: 45,
++      },
++      {
++        sessionId: 'err-only',
++        cwd: 'C:/proj/z',
++        status: 'error',
++        runtimeActive: false,
++        permissionMode: 'default',
++        queuedCount: 0,
++        lastActivityAt: 45,
++      },
++    ];
++
++    const sessions = catalog.getSessions({ scope: 'default', includeArchived: false });
++    // ext1 已有 SDK 目录条目（overlay 路径）；err-only 仅有运行时（runtime-only 路径）。
++    expect(sessions.find((session) => session.sessionId === 'ext1')).toMatchObject({
++      status: 'error',
++      runtimeActive: false,
++    });
++    expect(sessions.find((session) => session.sessionId === 'err-only')).toMatchObject({
++      status: 'error',
++      runtimeActive: false,
++    });
++    expect(catalog.findSession('err-only')).toMatchObject({
++      status: 'error',
++      runtimeActive: false,
++    });
++  });
+ });
+diff --git a/web/src/App.test.tsx b/web/src/App.test.tsx
+index 2d9be74..4c04b9c 100644
+--- a/web/src/App.test.tsx
++++ b/web/src/App.test.tsx
+@@ -1,13 +1,14 @@
+-import { render, waitFor } from '@testing-library/react';
++import { render, screen, waitFor } from '@testing-library/react';
++import userEvent from '@testing-library/user-event';
+ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+-import type { BootstrapPayload, ChatItem, HistoryPage } from '../../shared/types';
++import type { BootstrapPayload, ChatItem, HistoryPage, SessionSummary } from '../../shared/types';
+ import { useAppStore } from './store';
+ 
+ /** 捕获 WsClient 构造参数与 send 调用，供测试手动触发 onStatus('open')。 */
+ const wsMocks = vi.hoisted(() => ({
+   send: vi.fn<(message: unknown) => void>(),
+   connect: vi.fn<() => void>(),
+   close: vi.fn<() => void>(),
+   options: null as {
+     onEvent: (event: unknown) => void;
+     onStatus: (status: string) => void;
+@@ -65,20 +66,33 @@ function deferred<T>() {
+     resolve = res;
+     reject = rej;
+   });
+   return { promise, resolve, reject };
+ }
+ 
+ function userItem(id: string): ChatItem {
+   return { kind: 'user', id, text: `消息 ${id}` };
+ }
+ 
++function webSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
++  return {
++    sessionId: id,
++    title: `会话 ${id}`,
++    lastModified: 1_000,
++    source: 'web',
++    status: 'idle',
++    runtimeActive: false,
++    queuedCount: 0,
++    ...overrides,
++  };
++}
++
+ function openSocket(): void {
+   expect(wsMocks.options).not.toBeNull();
+   wsMocks.options!.onStatus('open');
+ }
+ 
+ beforeEach(() => {
+   wsMocks.send.mockClear();
+   wsMocks.connect.mockClear();
+   wsMocks.close.mockClear();
+   wsMocks.options = null;
+@@ -175,10 +189,39 @@ describe('App WS open 处理', () => {
+       hasMore: false,
+     });
+     await waitFor(() => {
+       const ids = (useAppStore.getState().messages.s1 ?? []).map((item) => item.id);
+       expect(ids).toContain('hist-1');
+     });
+     const ids = (useAppStore.getState().messages.s1 ?? []).map((item) => item.id);
+     expect(ids).toEqual(['hist-1', 'live-1']);
+   });
+ });
++
++describe('Composer 会话切换', () => {
++  it('切换会话后草稿清空，不会误发到新会话', async () => {
++    apiMocks.fetchMessages.mockResolvedValue({ items: [], offset: 0, total: 0, hasMore: false });
++    const payload = bootstrapPayload();
++    payload.sessions = [
++      webSession('s1', { title: '会话甲' }),
++      webSession('s2', { title: '会话乙', lastModified: 2_000 }),
++    ];
++    apiMocks.fetchBootstrap.mockResolvedValue(payload);
++    useAppStore.setState({ selectedSessionId: 's1' });
++
++    render(<App />);
++    openSocket();
++    await waitFor(() => expect(useAppStore.getState().sessions).toHaveLength(2));
++
++    const user = userEvent.setup();
++    const textarea = screen.getByLabelText('消息输入框') as HTMLTextAreaElement;
++    await user.type(textarea, '甲会话的草稿');
++    expect(textarea.value).toBe('甲会话的草稿');
++
++    // 侧栏点击会话乙：草稿必须消失（否则 Enter 会把草稿发进乙的会话上下文）。
++    await user.click(screen.getByText('会话乙'));
++
++    await waitFor(() => expect(useAppStore.getState().selectedSessionId).toBe('s2'));
++    const switched = screen.getByLabelText('消息输入框') as HTMLTextAreaElement;
++    expect(switched.value).toBe('');
++  });
++});
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+index 6576d18..22b5f0b 100644
+--- a/web/src/App.tsx
++++ b/web/src/App.tsx
+@@ -413,21 +413,23 @@ export default function App() {
+               sessionId={selectedSessionId}
+               permissions={selectedPermissions}
+               questions={selectedQuestions}
+               onPermission={handlePermissionResponse}
+               onQuestion={handleQuestionAnswer}
+             />
+           </>
+         )}
+ 
+         <footer className="pane-foot">
++          {/* key 随会话切换重挂载：草稿、警告弹层与暂存文本不会跨会话残留，防止误发。 */}
+           <Composer
++            key={selectedSessionId ?? 'none'}
+             session={selected ?? null}
+             disabled={connection !== 'open'}
+             queuedCount={selected?.queuedCount ?? 0}
+             externalConfirmed={
+               selected !== undefined && externalConfirmed[selected.sessionId] === true
+             }
+             onSend={handleSend}
+             onInterrupt={handleInterrupt}
+             onExternalConfirm={handleExternalConfirm}
+           />
+diff --git a/web/src/store.test.ts b/web/src/store.test.ts
+index 5e0603c..1a1b7ab 100644
+--- a/web/src/store.test.ts
++++ b/web/src/store.test.ts
+@@ -77,20 +77,21 @@ beforeEach(() => {
+   useAppStore.setState({
+     connection: 'closed',
+     sessions: [],
+     projects: [],
+     selectedSessionId: null,
+     filter: { query: '', kind: 'all' },
+     showInternal: false,
+     showArchived: false,
+     messages: {},
+     history: {},
++    loadedHistoryIds: {},
+     streaming: {},
+     pendingPermissions: {},
+     pendingQuestions: {},
+     externalConfirmed: {},
+   });
+ });
+ 
+ describe('applyEvent: bootstrap', () => {
+   it('填充会话、项目与待审批映射，连接状态不变', () => {
+     state().setConnection('open');
+@@ -335,11 +336,89 @@ describe('history 同步', () => {
+     state().mergeHistory('s1', {
+       items: [userItem('h1'), userItem('h2'), userItem('h3')],
+       offset: 3,
+       total: 4,
+       hasMore: true,
+     });
+ 
+     expect(state().messages['s1']?.map((item) => item.id)).toEqual(['h1', 'h2', 'h3', 'live1', 'live2']);
+     expect(state().history['s1']).toEqual({ offset: 3, total: 4, hasMore: true, loading: false });
+   });
++
++  it('重选/重连再次 mergeHistory 时保持已加载更早分页的时间顺序，加载更早按钮不重现', () => {
++    // 最新页 [m2, m3]（offset 2），前插更早页 [m0, m1]，随后重选/重连重新拉到同一最新页。
++    state().setHistory('s1', {
++      items: [userItem('m2'), userItem('m3')],
++      offset: 2,
++      total: 4,
++      hasMore: true,
++    });
++    state().prependHistory('s1', {
++      items: [userItem('m0'), userItem('m1')],
++      offset: 0,
++      total: 4,
++      hasMore: false,
++    });
++
++    state().mergeHistory('s1', {
++      items: [userItem('m2'), userItem('m3')],
++      offset: 2,
++      total: 4,
++      hasMore: true,
++    });
++
++    expect(state().messages['s1']?.map((item) => item.id)).toEqual(['m0', 'm1', 'm2', 'm3']);
++    expect(state().history['s1']).toEqual({ offset: 0, total: 4, hasMore: false, loading: false });
++  });
++
++  it('重连 mergeHistory 把直播新消息保持在最新页之后', () => {
++    state().setHistory('s1', {
++      items: [userItem('m2'), userItem('m3')],
++      offset: 2,
++      total: 5,
++      hasMore: true,
++    });
++    state().prependHistory('s1', {
++      items: [userItem('m0'), userItem('m1')],
++      offset: 0,
++      total: 5,
++      hasMore: false,
++    });
++    state().applyEvent({ type: 'user_message', sessionId: 's1', item: userItem('m4') });
++
++    state().mergeHistory('s1', {
++      items: [userItem('m2'), userItem('m3')],
++      offset: 2,
++      total: 5,
++      hasMore: true,
++    });
++
++    expect(state().messages['s1']?.map((item) => item.id)).toEqual([
++      'm0',
++      'm1',
++      'm2',
++      'm3',
++      'm4',
++    ]);
++  });
++
++  it('mergeHistory 清空该会话残留的流式缓冲（重连后不显示陈旧流式气泡）', () => {
++    state().applyEvent({
++      type: 'stream_delta',
++      sessionId: 's1',
++      messageId: 'm1',
++      blockIndex: 0,
++      blockType: 'text',
++      text: '半截',
++    });
++    expect(state().streaming['s1']).not.toBeNull();
++
++    state().mergeHistory('s1', {
++      items: [userItem('m0')],
++      offset: 0,
++      total: 1,
++      hasMore: false,
++    });
++
++    expect(state().streaming['s1']).toBeNull();
++  });
+ });
+diff --git a/web/src/store.ts b/web/src/store.ts
+index 51a23ee..e06782f 100644
+--- a/web/src/store.ts
++++ b/web/src/store.ts
+@@ -22,20 +22,22 @@ export interface HistoryEntry {
+ export interface AppStoreState {
+   connection: WsStatus;
+   sessions: SessionSummary[];
+   projects: ProjectGroup[];
+   selectedSessionId: string | null;
+   filter: { query: string; kind: 'all' | 'running' | 'waiting' };
+   showInternal: boolean;
+   showArchived: boolean;
+   messages: Record<string, ChatItem[]>;
+   history: Record<string, HistoryEntry>;
++  /** 已加载历史页覆盖的条目 id（每会话）：用于把「更早已加载」与「直播尾部」分开合并。 */
++  loadedHistoryIds: Record<string, ReadonlySet<string>>;
+   streaming: Record<string, { messageId: string; blocks: AssistantBlock[] } | null>;
+   pendingPermissions: Record<string, PermissionRequest>;
+   pendingQuestions: Record<string, QuestionRequest>;
+   externalConfirmed: Record<string, boolean>;
+   setConnection(status: WsStatus): void;
+   applyBootstrap(payload: BootstrapPayload): void;
+   applySessions(sessions: SessionSummary[], projects: ProjectGroup[]): void;
+   applyEvent(event: ServerEvent): void;
+   selectSession(id: string | null): void;
+   setFilter(patch: Partial<AppStoreState['filter']>): void;
+@@ -131,20 +133,21 @@ function nextErrorId(): string {
+ export const useAppStore = create<AppStoreState>((set, get) => ({
+   connection: 'closed',
+   sessions: [],
+   projects: [],
+   selectedSessionId: null,
+   filter: { query: '', kind: 'all' },
+   showInternal: false,
+   showArchived: false,
+   messages: {},
+   history: {},
++  loadedHistoryIds: {},
+   streaming: {},
+   pendingPermissions: {},
+   pendingQuestions: {},
+   externalConfirmed: {},
+ 
+   setConnection: (status) => {
+     set({ connection: status });
+   },
+ 
+   applyBootstrap: (payload) => {
+@@ -342,56 +345,91 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
+   },
+ 
+   setScope: (showInternal, showArchived) => {
+     set({ showInternal, showArchived });
+   },
+ 
+   setHistory: (sessionId, page) => {
+     set((state) => ({
+       messages: { ...state.messages, [sessionId]: page.items },
+       history: { ...state.history, [sessionId]: historyEntry(page) },
++      // 全新窗口：更早的已加载记录一并作废。
++      loadedHistoryIds: {
++        ...state.loadedHistoryIds,
++        [sessionId]: new Set(page.items.map((item) => item.id)),
++      },
+     }));
+   },
+ 
+   prependHistory: (sessionId, page) => {
+     set((state) => {
+       const existing = state.messages[sessionId] ?? [];
+       const existingIds = new Set(existing.map((item) => item.id));
+       const fresh = page.items.filter((item) => !existingIds.has(item.id));
++      const loaded = new Set(state.loadedHistoryIds[sessionId] ?? []);
++      // 整页 id 记入已加载窗口：直播流里已出现的同 id 条目此后也按历史窗口归位。
++      for (const item of page.items) {
++        loaded.add(item.id);
++      }
+       return {
+         messages: { ...state.messages, [sessionId]: [...fresh, ...existing] },
+         history: { ...state.history, [sessionId]: historyEntry(page) },
++        loadedHistoryIds: { ...state.loadedHistoryIds, [sessionId]: loaded },
+       };
+     });
+   },
+ 
+   mergeHistory: (sessionId, page) => {
+     set((state) => {
+       const existing = state.messages[sessionId] ?? [];
+-      const seen = new Set<string>();
+-      const historyItems: ChatItem[] = [];
++      // 最新页去重后作为基准窗口。
++      const pageItems: ChatItem[] = [];
++      const pageIds = new Set<string>();
+       for (const item of page.items) {
+-        if (!seen.has(item.id)) {
+-          seen.add(item.id);
+-          historyItems.push(item);
++        if (!pageIds.has(item.id)) {
++          pageIds.add(item.id);
++          pageItems.push(item);
+         }
+       }
+-      const liveItems = existing.filter((item) => {
++      // 既有条目二分：已加载历史窗口里的旧条目排在最新页之前，
++      // 直播尾部保持在最新页之后——重选或重连不会把时间顺序搅乱。
++      const loaded = state.loadedHistoryIds[sessionId] ?? new Set<string>();
++      const olderLoaded: ChatItem[] = [];
++      const liveItems: ChatItem[] = [];
++      const seen = new Set(pageIds);
++      for (const item of existing) {
+         if (seen.has(item.id)) {
+-          return false;
++          continue;
+         }
+         seen.add(item.id);
+-        return true;
+-      });
++        if (loaded.has(item.id)) {
++          olderLoaded.push(item);
++        } else {
++          liveItems.push(item);
++        }
++      }
++      // 已加载过更早分页时保留其下界：加载更早按钮不因重选而重现。
++      const prevOffset = state.history[sessionId]?.offset;
++      const offset =
++        olderLoaded.length > 0 ? Math.min(page.offset, prevOffset ?? page.offset) : page.offset;
+       return {
+-        messages: { ...state.messages, [sessionId]: [...historyItems, ...liveItems] },
+-        history: { ...state.history, [sessionId]: historyEntry(page) },
++        messages: { ...state.messages, [sessionId]: [...olderLoaded, ...pageItems, ...liveItems] },
++        history: {
++          ...state.history,
++          [sessionId]: { offset, total: page.total, hasMore: offset > 0, loading: false },
++        },
++        loadedHistoryIds: {
++          ...state.loadedHistoryIds,
++          [sessionId]: new Set([...loaded, ...pageIds]),
++        },
++        // 重连/重选拉历史完成即清空残留流式缓冲，避免陈旧流式气泡挂在旧消息上。
++        streaming: { ...state.streaming, [sessionId]: null },
+       };
+     });
+   },
+ 
+   confirmExternal: (sessionId) => {
+     set((state) => ({
+       externalConfirmed: { ...state.externalConfirmed, [sessionId]: true },
+     }));
+   },
+ }));

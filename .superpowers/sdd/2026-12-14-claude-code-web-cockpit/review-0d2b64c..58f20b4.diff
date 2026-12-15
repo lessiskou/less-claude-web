@@ -1,0 +1,1411 @@
+# Review package: 0d2b64c..58f20b4
+
+## Commits
+commit 58f20b474528e103a25e7be2f5399d758255a352637456b2fac12b73bbb78c0f
+Author: lessiskou <109149281+lessiskou@users.noreply.github.com>
+Date:   Tue Dec 15 15:00:10 2026 +0800
+
+    feat: 文件树与文件预览
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+## Files changed
+ web/src/App.tsx                         |  25 +-
+ web/src/components/FilePanel.tsx        | 117 ++++++++
+ web/src/components/FilePreview.test.tsx | 206 ++++++++++++++
+ web/src/components/FilePreview.tsx      | 482 ++++++++++++++++++++++++++++++++
+ web/src/components/FileTree.test.tsx    | 191 +++++++++++++
+ web/src/components/FileTree.tsx         | 290 +++++++++++++++++++
+ 6 files changed, 1296 insertions(+), 15 deletions(-)
+
+## Diff
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+index 19bd9e7..264db34 100644
+--- a/web/src/App.tsx
++++ b/web/src/App.tsx
+@@ -1,23 +1,26 @@
+ import { useEffect, useMemo, useRef, useState } from 'react';
+ import {
+   HISTORY_PAGE_SIZE,
+   type PermissionDecision,
+   type PermissionRequest,
+   type QuestionRequest,
+   type SessionSummary,
+ } from '../../shared/types';
+ import { fetchBootstrap, fetchDirs, fetchMessages } from './api';
++// 文件适配器按需经命名空间访问：只有选中会话、渲染文件面板后才会真正调用。
++import * as fileApi from './api';
+ import { useAppStore, type AppStoreState } from './store';
+ import { WsClient } from './ws';
+ import Composer from './components/Composer';
+ import EmptyState from './components/EmptyState';
++import FilePanel from './components/FilePanel';
+ import MessageList from './components/MessageList';
+ import NewSessionDialog, { type CreateSessionInput } from './components/NewSessionDialog';
+ import PendingRequests from './components/PendingRequests';
+ import SessionHeader from './components/SessionHeader';
+ import Sidebar from './components/Sidebar';
+ import { usePermissionNotifications } from './components/useNotifications';
+ 
+ const SCOPE_STORAGE_KEY = 'lcw.scope';
+ 
+ interface StoredScope {
+@@ -419,35 +422,27 @@ export default function App() {
+             }
+             onSend={handleSend}
+             onInterrupt={handleInterrupt}
+             onExternalConfirm={handleExternalConfirm}
+           />
+         </footer>
+       </main>
+ 
+       {/* 右栏：文件树 + 预览 */}
+       <aside className="pane pane-files">
+-        <header className="pane-head">文件树</header>
+-        <div className="pane-body flex flex-col gap-3" style={{ fontSize: 13 }}>
+-          <div className="flex flex-col gap-2">
+-            <div className="placeholder-line" style={{ width: '60%' }} />
+-            <div className="placeholder-line" style={{ width: '80%' }} />
+-            <div className="placeholder-line" style={{ width: '45%' }} />
+-          </div>
+-          <p style={{ color: 'var(--faint)' }}>选择会话后浏览项目文件（只读）。</p>
+-        </div>
+-        <div className="pane-head" style={{ borderTop: '1px solid var(--line)', borderBottom: 'none' }}>
+-          预览
+-        </div>
+-        <div className="pane-body" style={{ color: 'var(--faint)', fontSize: 13 }}>
+-          文件内容将显示在这里。
+-        </div>
++        <FilePanel
++          key={selectedSessionId ?? 'none'}
++          cwd={selected?.cwd ?? null}
++          loadTree={(root, path, showHidden) => fileApi.fetchTree(root, path, showHidden)}
++          loadFile={(root, path) => fileApi.fetchFile(root, path)}
++          rawUrl={(root, path) => fileApi.rawFileUrl(root, path)}
++        />
+       </aside>
+ 
+       <NewSessionDialog
+         open={dialogOpen}
+         browseDirs={fetchDirs}
+         onCreate={handleCreate}
+         onClose={() => setDialogOpen(false)}
+       />
+     </div>
+   );
+diff --git a/web/src/components/FilePanel.tsx b/web/src/components/FilePanel.tsx
+new file mode 100644
+index 0000000..5bb2194
+--- /dev/null
++++ b/web/src/components/FilePanel.tsx
+@@ -0,0 +1,117 @@
++import { useEffect, useState } from 'react';
++import { RefreshCw } from 'lucide-react';
++import type { FilePreviewResponse, TreeResponse } from '../../../shared/types';
++import FilePreview from './FilePreview';
++import FileTree from './FileTree';
++
++export interface FilePanelProps {
++  cwd: string | null;
++  loadTree(root: string, path: string, showHidden: boolean): Promise<TreeResponse>;
++  loadFile(root: string, path: string): Promise<FilePreviewResponse>;
++  rawUrl(root: string, path: string): string;
++}
++
++const NO_SESSION_TEXT = '选择一个会话以查看项目文件';
++const EMPTY_PREVIEW_TEXT = '从上方文件树选择文件预览。';
++
++/** 右栏：文件树 + 预览。会话 cwd 变化时整块重置（App 还会按会话重新挂载）。 */
++export default function FilePanel({ cwd, loadTree, loadFile, rawUrl }: FilePanelProps) {
++  const [showHidden, setShowHidden] = useState(false);
++  const [refreshKey, setRefreshKey] = useState(0);
++  const [selectedPath, setSelectedPath] = useState<string | null>(null);
++
++  useEffect(() => {
++    setShowHidden(false);
++    setRefreshKey(0);
++    setSelectedPath(null);
++  }, [cwd]);
++
++  if (cwd === null) {
++    return (
++      <div
++        className="pane-body"
++        style={{
++          display: 'flex',
++          alignItems: 'center',
++          justifyContent: 'center',
++          color: 'var(--faint)',
++          fontSize: 13,
++          textAlign: 'center',
++        }}
++      >
++        {NO_SESSION_TEXT}
++      </div>
++    );
++  }
++
++  // 隐藏开关或手动刷新都会让 FileTree 的 generation 变化，缓存的子目录一并失效。
++  const handleToggleHidden = (): void => {
++    setShowHidden((value) => !value);
++    setRefreshKey((value) => value + 1);
++  };
++
++  return (
++    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
++      <header className="pane-head">
++        <span className="font-medium">文件树</span>
++        <span className="ml-auto flex items-center gap-1">
++          <button
++            type="button"
++            aria-label="刷新文件树"
++            title="刷新文件树"
++            onClick={() => setRefreshKey((value) => value + 1)}
++            className="flex items-center rounded p-1"
++            style={{
++              background: 'transparent',
++              border: 'none',
++              color: 'var(--muted)',
++              cursor: 'pointer',
++            }}
++          >
++            <RefreshCw size={14} />
++          </button>
++        </span>
++      </header>
++
++      <div
++        className="pane-body"
++        style={{ padding: '6px 0', flex: '1 1 42%', minHeight: 0, overflow: 'auto' }}
++      >
++        <FileTree
++          root={cwd}
++          loadTree={loadTree}
++          onOpenFile={setSelectedPath}
++          showHidden={showHidden}
++          onToggleHidden={handleToggleHidden}
++          refreshKey={refreshKey}
++        />
++      </div>
++
++      {selectedPath === null ? (
++        <>
++          <header
++            className="pane-head"
++            style={{ borderTop: '1px solid var(--line)', borderBottom: 'none' }}
++          >
++            预览
++          </header>
++          <div
++            className="pane-body"
++            style={{ color: 'var(--faint)', fontSize: 13, flex: '1 1 58%' }}
++          >
++            {EMPTY_PREVIEW_TEXT}
++          </div>
++        </>
++      ) : (
++        <FilePreview
++          key={selectedPath}
++          root={cwd}
++          path={selectedPath}
++          loadFile={loadFile}
++          rawUrl={rawUrl}
++          onClose={() => setSelectedPath(null)}
++        />
++      )}
++    </div>
++  );
++}
+diff --git a/web/src/components/FilePreview.test.tsx b/web/src/components/FilePreview.test.tsx
+new file mode 100644
+index 0000000..38470f1
+--- /dev/null
++++ b/web/src/components/FilePreview.test.tsx
+@@ -0,0 +1,206 @@
++import { render, screen, waitFor } from '@testing-library/react';
++import userEvent from '@testing-library/user-event';
++import { describe, expect, it, vi } from 'vitest';
++import type { FilePreviewResponse } from '../../../shared/types';
++import FilePreview, { type FilePreviewProps } from './FilePreview';
++
++const ROOT = 'C:\\项目';
++const CODE_PATH = `${ROOT}\\src\\main.ts`;
++const MARKDOWN_PATH = `${ROOT}\\README.md`;
++const IMAGE_PATH = `${ROOT}\\assets\\logo.png`;
++const BINARY_PATH = `${ROOT}\\bin\\app.exe`;
++const RAW_URL = '/api/fs/file?root=C%3A%5C%E9%A1%B9%E7%9B%AE&path=logo.png&raw=1';
++
++const TEXT_CONTENT = 'const a = 1;\nconst b = 2;';
++
++type TextPreview = Extract<FilePreviewResponse, { kind: 'text' }>;
++type Highlight = NonNullable<FilePreviewProps['highlight']>;
++
++function escapeHtml(value: string): string {
++  return value
++    .replaceAll('&', '&amp;')
++    .replaceAll('<', '&lt;')
++    .replaceAll('>', '&gt;');
++}
++
++function textPreview(overrides: Partial<TextPreview> = {}): TextPreview {
++  return {
++    kind: 'text',
++    path: CODE_PATH,
++    size: 128,
++    content: TEXT_CONTENT,
++    truncated: false,
++    language: 'typescript',
++    ...overrides,
++  };
++}
++
++function fakeHighlight(): Highlight {
++  return vi.fn<Highlight>(async (code: string) => `<span data-hl="1">${escapeHtml(code)}</span>`);
++}
++
++function renderPreview(
++  load: FilePreviewResponse,
++  overrides: Partial<FilePreviewProps> = {},
++) {
++  const loadFile =
++    overrides.loadFile ?? vi.fn<FilePreviewProps['loadFile']>(async () => load);
++  const highlight = overrides.highlight ?? fakeHighlight();
++  const rawUrl =
++    overrides.rawUrl ?? vi.fn<FilePreviewProps['rawUrl']>(() => RAW_URL);
++  const onClose = overrides.onClose ?? vi.fn<FilePreviewProps['onClose']>();
++  const props: FilePreviewProps = {
++    root: ROOT,
++    path: CODE_PATH,
++    loadFile,
++    rawUrl,
++    highlight,
++    onClose,
++    ...overrides,
++  };
++  const view = render(<FilePreview {...props} />);
++  return { ...view, loadFile, highlight, rawUrl, onClose, props };
++}
++
++describe('FilePreview', () => {
++  it('文本文件渲染注入的高亮 HTML 与逐行行号', async () => {
++    const { highlight, container } = renderPreview(textPreview());
++
++    expect(await screen.findByTestId('file-line-numbers')).toBeTruthy();
++    expect(screen.getByTestId('file-line-numbers').textContent).toBe('1\n2');
++
++    await waitFor(() => {
++      expect(highlight).toHaveBeenCalledWith(TEXT_CONTENT, 'typescript');
++      expect(container.querySelector('[data-hl="1"]')).not.toBeNull();
++    });
++    expect(container.querySelector('[data-hl="1"]')?.textContent).toBe(TEXT_CONTENT);
++  });
++
++  it('截断的文本显示 1 MB 截断提示', async () => {
++    renderPreview(
++      textPreview({
++        size: 1_048_577,
++        content: 'partial content',
++        truncated: true,
++      }),
++    );
++
++    expect(await screen.findByText('文件超过 1 MB，仅显示前 1 MB')).toBeTruthy();
++  });
++
++  it('markdown 默认渲染预览，看源码 / 看预览可切换', async () => {
++    const user = userEvent.setup();
++    const { container } = renderPreview(
++      textPreview({
++        path: MARKDOWN_PATH,
++        language: 'markdown',
++        content: '# 标题\n\n**粗体**',
++      }),
++      { path: MARKDOWN_PATH },
++    );
++
++    expect(await screen.findByRole('heading', { name: '标题' })).toBeTruthy();
++    expect(screen.getByText('粗体')).toBeTruthy();
++
++    await user.click(screen.getByRole('button', { name: '看源码' }));
++    await waitFor(() => expect(screen.queryByRole('heading', { name: '标题' })).toBeNull());
++    expect(container.textContent).toContain('# 标题');
++    expect(screen.getByTestId('file-line-numbers').textContent).toBe('1\n2\n3');
++    expect(screen.getByRole('button', { name: '看源码' }).getAttribute('aria-pressed')).toBe(
++      'true',
++    );
++
++    await user.click(screen.getByRole('button', { name: '看预览' }));
++    expect(await screen.findByRole('heading', { name: '标题' })).toBeTruthy();
++  });
++
++  it('图片用 rawUrl 渲染 img，alt 为文件名', async () => {
++    const rawUrl = vi.fn<FilePreviewProps['rawUrl']>(() => RAW_URL);
++    renderPreview(
++      { kind: 'image', path: IMAGE_PATH, size: 2_048, mime: 'image/png' },
++      { path: IMAGE_PATH, rawUrl },
++    );
++
++    const image = await screen.findByRole('img');
++    expect(image.getAttribute('src')).toBe(RAW_URL);
++    expect(image.getAttribute('alt')).toBe('logo.png');
++    expect(rawUrl).toHaveBeenCalledWith(ROOT, IMAGE_PATH);
++    expect(screen.queryByText('无法预览')).toBeNull();
++  });
++
++  it('二进制文件显示体积 / MIME 与无法预览，不渲染图片', async () => {
++    renderPreview(
++      {
++        kind: 'binary',
++        path: BINARY_PATH,
++        size: 2_048,
++        mime: 'application/octet-stream',
++        message: '无法预览二进制文件',
++      },
++      { path: BINARY_PATH },
++    );
++
++    expect(await screen.findByText('无法预览')).toBeTruthy();
++    expect(screen.getByText(/2\.0 KB/)).toBeTruthy();
++    expect(screen.getByText('application/octet-stream')).toBeTruthy();
++    expect(screen.queryByRole('img')).toBeNull();
++  });
++
++  it('超过 200 KB 的文本跳过高亮，按纯文本显示', async () => {
++    const highlight = fakeHighlight();
++    renderPreview(
++      textPreview({ size: 200 * 1024 + 1, content: 'const big = true;' }),
++      { highlight },
++    );
++
++    expect(await screen.findByText('const big = true;')).toBeTruthy();
++    expect(highlight).not.toHaveBeenCalled();
++  });
++
++  it('未知语言跳过高亮，按纯文本显示', async () => {
++    const highlight = fakeHighlight();
++    renderPreview(textPreview({ language: undefined, content: 'plain words' }), { highlight });
++
++    expect(await screen.findByText('plain words')).toBeTruthy();
++    expect(highlight).not.toHaveBeenCalled();
++  });
++
++  it('无法识别的语言字符串同样跳过高亮', async () => {
++    const highlight = fakeHighlight();
++    renderPreview(
++      textPreview({ language: 'not-a-real-language', content: 'unknown language' }),
++      { highlight },
++    );
++
++    expect(await screen.findByText('unknown language')).toBeTruthy();
++    expect(highlight).not.toHaveBeenCalled();
++  });
++
++  it('高亮失败时回退为纯文本', async () => {
++    const highlight = vi.fn<Highlight>(async () => {
++      throw new Error('没有该语言的语法');
++    });
++    const { container } = renderPreview(textPreview(), { highlight });
++
++    expect(await screen.findByText(/const a = 1;/)).toBeTruthy();
++    expect(container.querySelector('[data-hl="1"]')).toBeNull();
++  });
++
++  it('关闭按钮调用 onClose', async () => {
++    const user = userEvent.setup();
++    const onClose = vi.fn<FilePreviewProps['onClose']>();
++    renderPreview(textPreview(), { onClose });
++
++    await user.click(screen.getByRole('button', { name: '关闭预览' }));
++    expect(onClose).toHaveBeenCalledTimes(1);
++  });
++
++  it('读取失败时显示中文错误信息', async () => {
++    const loadFile = vi.fn<FilePreviewProps['loadFile']>(async () => {
++      throw new Error('文件或目录不存在。');
++    });
++    renderPreview(textPreview(), { loadFile });
++
++    expect(await screen.findByText(/文件或目录不存在/)).toBeTruthy();
++  });
++});
+diff --git a/web/src/components/FilePreview.tsx b/web/src/components/FilePreview.tsx
+new file mode 100644
+index 0000000..b92e532
+--- /dev/null
++++ b/web/src/components/FilePreview.tsx
+@@ -0,0 +1,482 @@
++import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
++import { X } from 'lucide-react';
++import ReactMarkdown from 'react-markdown';
++import remarkGfm from 'remark-gfm';
++import type { Components } from 'react-markdown';
++import {
++  bundledLanguages,
++  createHighlighter,
++  type BundledLanguage,
++  type Highlighter,
++} from 'shiki';
++import type { FilePreviewResponse } from '../../../shared/types';
++import { formatBytes } from '../format';
++
++export interface FilePreviewProps {
++  root: string;
++  path: string;
++  loadFile(root: string, path: string): Promise<FilePreviewResponse>;
++  rawUrl(root: string, path: string): string;
++  highlight?: (code: string, language?: string) => Promise<string>;
++  onClose(): void;
++}
++
++type TextPreview = Extract<FilePreviewResponse, { kind: 'text' }>;
++
++type PreviewState =
++  | { status: 'loading' }
++  | { status: 'loaded'; data: FilePreviewResponse }
++  | { status: 'error'; message: string };
++
++/** 超过此体积的文本不做语法高亮（原始代码仍可阅读）。 */
++const HIGHLIGHT_LIMIT_BYTES = 200 * 1024;
++const TRUNCATED_NOTICE = '文件超过 1 MB，仅显示前 1 MB';
++const PLAIN_LANGUAGES = new Set(['text', 'plaintext', 'txt', 'ansi']);
++
++// Shiki 懒加载单例：首个文本预览才创建，语言按需加载；失败后允许下次重试。
++let highlighterPromise: Promise<Highlighter> | null = null;
++
++function getHighlighter(): Promise<Highlighter> {
++  if (highlighterPromise === null) {
++    highlighterPromise = createHighlighter({
++      themes: ['github-dark'],
++      langs: [],
++    }).catch((error: unknown) => {
++      highlighterPromise = null;
++      throw error;
++    });
++  }
++  return highlighterPromise;
++}
++
++async function defaultHighlight(code: string, language?: string): Promise<string> {
++  if (language === undefined || language.length === 0) {
++    throw new Error('缺少高亮语言');
++  }
++  const highlighter = await getHighlighter();
++  const lang = language as BundledLanguage;
++  await highlighter.loadLanguage(lang);
++  return highlighter.codeToHtml(code, { lang, theme: 'github-dark' });
++}
++
++function messageOf(error: unknown): string {
++  return error instanceof Error && error.message.length > 0 ? error.message : '未知错误';
++}
++
++function baseName(path: string): string {
++  const parts = path.split(/[\\/]+/).filter((part) => part.length > 0);
++  return parts.at(-1) ?? path;
++}
++
++function isMarkdownText(data: TextPreview, path: string): boolean {
++  return data.language === 'markdown' || /\.(md|markdown)$/i.test(path);
++}
++
++function shouldHighlight(data: TextPreview): boolean {
++  if (data.size > HIGHLIGHT_LIMIT_BYTES) {
++    return false;
++  }
++  if (data.language === undefined) {
++    return false;
++  }
++  const language = data.language.toLowerCase();
++  if (PLAIN_LANGUAGES.has(language)) {
++    return false;
++  }
++  // 未注册的语言不尝试加载语法，避免无谓的加载失败。
++  return Object.prototype.hasOwnProperty.call(bundledLanguages, language);
++}
++
++/** react-markdown 会把 hast 节点塞进 props；剥离后再落到 DOM。 */
++function stripNode<T extends { node?: unknown }>(props: T): Omit<T, 'node'> {
++  const { node, ...rest } = props;
++  void node;
++  return rest;
++}
++
++/** markdown 预览沿用 MessageList 的安静排版；不开启 raw HTML。 */
++const markdownComponents: Components = {
++  a: (props) => (
++    <a
++      {...stripNode(props)}
++      target="_blank"
++      rel="noopener noreferrer"
++      style={{ color: 'var(--accent)', textDecoration: 'underline' }}
++    />
++  ),
++  p: (props) => <p {...stripNode(props)} style={{ margin: '0 0 8px' }} />,
++  ul: (props) => (
++    <ul {...stripNode(props)} style={{ margin: '0 0 8px', paddingLeft: 20, listStyle: 'disc' }} />
++  ),
++  ol: (props) => <ol {...stripNode(props)} style={{ margin: '0 0 8px', paddingLeft: 20 }} />,
++  li: (props) => <li {...stripNode(props)} style={{ margin: '2px 0' }} />,
++  h1: (props) => (
++    <h1 {...stripNode(props)} style={{ margin: '12px 0 6px', fontSize: 17, fontWeight: 650 }} />
++  ),
++  h2: (props) => (
++    <h2 {...stripNode(props)} style={{ margin: '12px 0 6px', fontSize: 15.5, fontWeight: 650 }} />
++  ),
++  h3: (props) => (
++    <h3 {...stripNode(props)} style={{ margin: '10px 0 4px', fontSize: 14, fontWeight: 650 }} />
++  ),
++  blockquote: (props) => (
++    <blockquote
++      {...stripNode(props)}
++      style={{
++        margin: '0 0 8px',
++        paddingLeft: 10,
++        borderLeft: '2px solid var(--line-strong)',
++        color: 'var(--muted)',
++      }}
++    />
++  ),
++  code: (props) => (
++    <code
++      {...stripNode(props)}
++      style={{
++        fontFamily: 'var(--mono)',
++        fontSize: 12.5,
++        background: 'var(--bg)',
++        border: '1px solid var(--line)',
++        borderRadius: 3,
++        padding: '0 4px',
++      }}
++    />
++  ),
++  pre: (props) => (
++    <pre
++      {...stripNode(props)}
++      style={{
++        margin: '0 0 8px',
++        padding: '8px 10px',
++        background: 'var(--bg)',
++        border: '1px solid var(--line)',
++        borderRadius: 4,
++        overflow: 'auto',
++        fontSize: 12.5,
++        lineHeight: 1.55,
++      }}
++    />
++  ),
++  table: (props) => (
++    <table
++      {...stripNode(props)}
++      style={{
++        margin: '0 0 8px',
++        borderCollapse: 'collapse',
++        fontSize: 12.5,
++        display: 'block',
++        overflow: 'auto',
++      }}
++    />
++  ),
++  th: (props) => (
++    <th
++      {...stripNode(props)}
++      style={{
++        border: '1px solid var(--line)',
++        padding: '3px 8px',
++        background: 'var(--raised)',
++        textAlign: 'left',
++      }}
++    />
++  ),
++  td: (props) => (
++    <td {...stripNode(props)} style={{ border: '1px solid var(--line)', padding: '3px 8px' }} />
++  ),
++};
++
++const gutterStyle: CSSProperties = {
++  margin: 0,
++  flex: 'none',
++  padding: '0 8px 0 4px',
++  textAlign: 'right',
++  color: 'var(--faint)',
++  background: 'var(--bg)',
++  borderRight: '1px solid var(--line)',
++  fontFamily: 'var(--mono)',
++  fontSize: 12,
++  lineHeight: 1.55,
++  userSelect: 'none',
++};
++
++/** 源码视图：行号 gutter + 高亮 HTML（唯一允许 innerHTML 的位置）。 */
++function SourceView({ content, highlighted }: { content: string; highlighted: string | null }) {
++  const lineCount = content.split('\n').length;
++  const lineNumbers = Array.from({ length: lineCount }, (_, index) => index + 1).join('\n');
++  return (
++    <div style={{ display: 'flex', alignItems: 'flex-start', width: '100%', minWidth: 0 }}>
++      <pre
++        data-testid="file-line-numbers"
++        aria-hidden="true"
++        style={{
++          ...gutterStyle,
++          minWidth: `${String(lineCount).length + 1}ch`,
++          // Shiki 的 <pre> 带 1em 默认外边距；gutter 用同样的顶部偏移保持行对齐。
++          paddingTop: highlighted === null ? 0 : 12,
++        }}
++      >
++        {lineNumbers}
++      </pre>
++      {highlighted === null ? (
++        <pre
++          style={{
++            margin: 0,
++            padding: '0 10px',
++            flex: '1 1 0',
++            minWidth: 0,
++            overflowX: 'auto',
++            color: 'var(--text)',
++            fontSize: 12,
++            lineHeight: 1.55,
++            whiteSpace: 'pre',
++          }}
++        >
++          {content}
++        </pre>
++      ) : (
++        <div
++          style={{
++            flex: '1 1 0',
++            minWidth: 0,
++            padding: '0 10px',
++            overflowX: 'auto',
++            fontSize: 12,
++            lineHeight: 1.55,
++          }}
++          dangerouslySetInnerHTML={{ __html: highlighted }}
++        />
++      )}
++    </div>
++  );
++}
++
++function toggleStyle(active: boolean): CSSProperties {
++  return {
++    background: active ? 'var(--accent-soft)' : 'transparent',
++    border: `1px solid ${active ? 'var(--line-strong)' : 'var(--line)'}`,
++    borderRadius: 3,
++    color: active ? 'var(--accent)' : 'var(--muted)',
++    cursor: 'pointer',
++    font: 'inherit',
++    fontSize: 11.5,
++    lineHeight: '18px',
++    padding: '0 6px',
++  };
++}
++
++/** 右栏预览：文本 / markdown / 图片 / 二进制；只读，不写入任何文件。 */
++export default function FilePreview({
++  root,
++  path,
++  loadFile,
++  rawUrl,
++  highlight,
++  onClose,
++}: FilePreviewProps) {
++  const [preview, setPreview] = useState<PreviewState>({ status: 'loading' });
++  const [highlighted, setHighlighted] = useState<string | null>(null);
++  const [showSource, setShowSource] = useState(false);
++  const loadFileRef = useRef(loadFile);
++  loadFileRef.current = loadFile;
++  const highlightRef = useRef(highlight);
++  highlightRef.current = highlight;
++
++  useEffect(() => {
++    let active = true;
++    setPreview({ status: 'loading' });
++    setHighlighted(null);
++    setShowSource(false);
++    loadFileRef
++      .current(root, path)
++      .then((data) => {
++        if (active) {
++          setPreview({ status: 'loaded', data });
++        }
++      })
++      .catch((error: unknown) => {
++        if (active) {
++          setPreview({ status: 'error', message: messageOf(error) });
++        }
++      });
++    return () => {
++      active = false;
++    };
++  }, [root, path]);
++
++  useEffect(() => {
++    if (preview.status !== 'loaded' || preview.data.kind !== 'text') {
++      setHighlighted(null);
++      return;
++    }
++    const data = preview.data;
++    if (!shouldHighlight(data)) {
++      setHighlighted(null);
++      return;
++    }
++    let active = true;
++    const highlighter = highlightRef.current ?? defaultHighlight;
++    highlighter(data.content, data.language)
++      .then((html) => {
++        if (active) {
++          setHighlighted(html);
++        }
++      })
++      .catch(() => {
++        // 语法未知或高亮器不可用：回退为纯文本。
++        if (active) {
++          setHighlighted(null);
++        }
++      });
++    return () => {
++      active = false;
++    };
++  }, [preview]);
++
++  const data = preview.status === 'loaded' ? preview.data : null;
++  const isMarkdown = data !== null && data.kind === 'text' && isMarkdownText(data, path);
++
++  let body: ReactNode;
++  if (preview.status === 'loading') {
++    body = <div style={{ color: 'var(--faint)', fontSize: 13 }}>加载中…</div>;
++  } else if (preview.status === 'error') {
++    body = (
++      <div style={{ color: 'var(--err)', fontSize: 12.5, lineHeight: 1.6 }}>
++        读取文件失败：{preview.message}
++      </div>
++    );
++  } else if (data?.kind === 'image') {
++    body = (
++      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
++        <img
++          src={rawUrl(root, path)}
++          alt={baseName(path)}
++          style={{
++            maxWidth: '100%',
++            objectFit: 'contain',
++            background: 'var(--bg)',
++            border: '1px solid var(--line)',
++            borderRadius: 4,
++            display: 'block',
++          }}
++        />
++        <span style={{ color: 'var(--faint)', fontSize: 11.5 }}>
++          {formatBytes(data.size)} · <span className="mono">{data.mime}</span>
++        </span>
++      </div>
++    );
++  } else if (data?.kind === 'binary') {
++    body = (
++      <div>
++        <div style={{ color: 'var(--faint)', fontSize: 11.5 }}>
++          <span>{formatBytes(data.size)}</span> · <span className="mono">{data.mime}</span>
++        </div>
++        <div
++          style={{
++            borderLeft: '2px solid var(--warn)',
++            padding: '4px 10px',
++            marginTop: 8,
++            background: 'var(--panel)',
++            color: 'var(--warn)',
++            fontSize: 12.5,
++            lineHeight: 1.6,
++          }}
++        >
++          无法预览
++        </div>
++      </div>
++    );
++  } else if (data?.kind === 'text') {
++    body = (
++      <>
++        {data.truncated && (
++          <div
++            style={{
++              borderLeft: '2px solid var(--warn)',
++              padding: '4px 10px',
++              marginBottom: 8,
++              background: 'var(--panel)',
++              color: 'var(--warn)',
++              fontSize: 11.5,
++              lineHeight: 1.6,
++            }}
++          >
++            {TRUNCATED_NOTICE}
++          </div>
++        )}
++        {isMarkdown && !showSource ? (
++          <div style={{ fontSize: 13, lineHeight: 1.7, color: 'var(--text)', wordBreak: 'break-word' }}>
++            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
++              {data.content}
++            </ReactMarkdown>
++          </div>
++        ) : (
++          <SourceView content={data.content} highlighted={highlighted} />
++        )}
++      </>
++    );
++  } else {
++    body = null;
++  }
++
++  return (
++    <div
++      style={{
++        display: 'flex',
++        flexDirection: 'column',
++        flex: '1 1 58%',
++        minHeight: 0,
++      }}
++    >
++      <header className="pane-head" style={{ borderTop: '1px solid var(--line)' }}>
++        <span
++          className="mono min-w-0 truncate text-[12px]"
++          title={path}
++          style={{ color: 'var(--text-dim)' }}
++        >
++          {baseName(path)}
++        </span>
++        <span className="ml-auto flex flex-none items-center gap-1">
++          {isMarkdown && (
++            <>
++              <button
++                type="button"
++                aria-pressed={showSource}
++                onClick={() => setShowSource(true)}
++                style={toggleStyle(showSource)}
++              >
++                看源码
++              </button>
++              <button
++                type="button"
++                aria-pressed={!showSource}
++                onClick={() => setShowSource(false)}
++                style={toggleStyle(!showSource)}
++              >
++                看预览
++              </button>
++            </>
++          )}
++          <button
++            type="button"
++            aria-label="关闭预览"
++            title="关闭预览"
++            onClick={onClose}
++            className="flex items-center rounded p-1"
++            style={{
++              background: 'transparent',
++              border: 'none',
++              color: 'var(--muted)',
++              cursor: 'pointer',
++            }}
++          >
++            <X size={14} />
++          </button>
++        </span>
++      </header>
++      <div className="pane-body" style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
++        {body}
++      </div>
++    </div>
++  );
++}
+diff --git a/web/src/components/FileTree.test.tsx b/web/src/components/FileTree.test.tsx
+new file mode 100644
+index 0000000..414a9af
+--- /dev/null
++++ b/web/src/components/FileTree.test.tsx
+@@ -0,0 +1,191 @@
++import { render, screen, waitFor } from '@testing-library/react';
++import userEvent from '@testing-library/user-event';
++import { describe, expect, it, vi, type Mock } from 'vitest';
++import type { DirEntry, TreeResponse } from '../../../shared/types';
++import FileTree, { type FileTreeProps } from './FileTree';
++
++const ROOT = 'C:\\项目空间';
++const SRC = `${ROOT}\\src`;
++const SRC_INDEX = `${SRC}\\index.ts`;
++const README = `${ROOT}\\README.md`;
++const HIDDEN_ENV = `${ROOT}\\.env`;
++
++type LoadTreeMock = Mock<FileTreeProps['loadTree']>;
++
++function entry(name: string, path: string, kind: DirEntry['kind'] = 'file'): DirEntry {
++  return { name, path, kind };
++}
++
++function tree(path: string, entries: DirEntry[]): TreeResponse {
++  return { root: ROOT, path, entries };
++}
++
++/** 根目录按需返回：隐藏开关打开时多出 `.env`。 */
++function makeLoadTree(): LoadTreeMock {
++  return vi.fn<FileTreeProps['loadTree']>(async (_root, path, showHidden) => {
++    if (path === ROOT) {
++      const entries = [entry('src', SRC, 'dir'), entry('README.md', README)];
++      if (showHidden) {
++        entries.push(entry('.env', HIDDEN_ENV));
++      }
++      return tree(ROOT, entries);
++    }
++    if (path === SRC) {
++      return tree(SRC, [entry('index.ts', SRC_INDEX)]);
++    }
++    throw new Error(`未预期的路径：${path}`);
++  });
++}
++
++function setup(overrides: Partial<FileTreeProps> = {}) {
++  const loadTree = (overrides.loadTree ?? makeLoadTree()) as LoadTreeMock;
++  const onOpenFile = overrides.onOpenFile ?? vi.fn<FileTreeProps['onOpenFile']>();
++  const onToggleHidden =
++    overrides.onToggleHidden ?? vi.fn<FileTreeProps['onToggleHidden']>();
++  const build = (extra: Partial<FileTreeProps> = {}) => (
++    <FileTree
++      root={ROOT}
++      loadTree={loadTree}
++      onOpenFile={onOpenFile}
++      showHidden={false}
++      onToggleHidden={onToggleHidden}
++      refreshKey={0}
++      {...overrides}
++      {...extra}
++    />
++  );
++  const view = render(build());
++  return { ...view, build, loadTree, onOpenFile, onToggleHidden };
++}
++
++describe('FileTree', () => {
++  it('加载根目录并按服务端返回的顺序渲染目录和文件', async () => {
++    const { loadTree } = setup();
++
++    expect(await screen.findByText('src')).toBeTruthy();
++    expect(screen.getByText('README.md')).toBeTruthy();
++    expect(loadTree).toHaveBeenCalledWith(ROOT, ROOT, false);
++
++    const rowLabels = screen
++      .getAllByRole('button')
++      .map((button) => button.textContent);
++    expect(rowLabels).toEqual(['src', 'README.md']);
++  });
++
++  it('点击目录时用目录绝对路径加载并渲染子项', async () => {
++    const user = userEvent.setup();
++    const { loadTree } = setup();
++
++    await screen.findByText('src');
++    await user.click(screen.getByText('src'));
++
++    expect(await screen.findByText('index.ts')).toBeTruthy();
++    expect(loadTree).toHaveBeenCalledWith(ROOT, SRC, false);
++    expect(screen.getByText('src').closest('button')?.getAttribute('aria-expanded')).toBe(
++      'true',
++    );
++  });
++
++  it('折叠目录隐藏子项，再次展开使用缓存而不重复请求', async () => {
++    const user = userEvent.setup();
++    const { loadTree } = setup();
++
++    await screen.findByText('src');
++    await user.click(screen.getByText('src'));
++    expect(await screen.findByText('index.ts')).toBeTruthy();
++
++    await user.click(screen.getByText('src'));
++    expect(screen.queryByText('index.ts')).toBeNull();
++
++    await user.click(screen.getByText('src'));
++    expect(await screen.findByText('index.ts')).toBeTruthy();
++
++    const srcCalls = loadTree.mock.calls.filter(([, path]) => path === SRC);
++    expect(srcCalls).toHaveLength(1);
++  });
++
++  it('点击文件调用 onOpenFile 并高亮当前文件', async () => {
++    const user = userEvent.setup();
++    const { onOpenFile } = setup();
++
++    await screen.findByText('README.md');
++    await user.click(screen.getByText('README.md'));
++
++    expect(onOpenFile).toHaveBeenCalledWith(README);
++    expect(
++      screen.getByText('README.md').closest('button')?.getAttribute('aria-current'),
++    ).toBe('true');
++  });
++
++  it('点击显示隐藏文件开关调用 onToggleHidden', async () => {
++    const user = userEvent.setup();
++    const { onToggleHidden } = setup();
++
++    await screen.findByText('src');
++    const toggle = screen.getByLabelText('显示隐藏文件') as HTMLInputElement;
++    expect(toggle.checked).toBe(false);
++
++    await user.click(toggle);
++    expect(onToggleHidden).toHaveBeenCalledTimes(1);
++  });
++
++  it('showHidden 切换后重新加载根目录并显示隐藏项', async () => {
++    const { build, loadTree, rerender } = setup();
++
++    await screen.findByText('src');
++    expect(screen.queryByText('.env')).toBeNull();
++
++    rerender(build({ showHidden: true, refreshKey: 1 }));
++    expect((screen.getByLabelText('显示隐藏文件') as HTMLInputElement).checked).toBe(true);
++    expect(await screen.findByText('.env')).toBeTruthy();
++    expect(loadTree).toHaveBeenCalledWith(ROOT, ROOT, true);
++  });
++
++  it('refreshKey 变化后重新加载根目录并丢弃缓存的子项', async () => {
++    const user = userEvent.setup();
++    const { build, loadTree, rerender } = setup();
++
++    await screen.findByText('src');
++    await user.click(screen.getByText('src'));
++    expect(await screen.findByText('index.ts')).toBeTruthy();
++
++    rerender(build({ refreshKey: 1 }));
++    await waitFor(() => {
++      const rootCalls = loadTree.mock.calls.filter(([, path]) => path === ROOT);
++      expect(rootCalls).toHaveLength(2);
++    });
++    await waitFor(() => expect(screen.queryByText('index.ts')).toBeNull());
++    expect(await screen.findByText('src')).toBeTruthy();
++
++    await user.click(screen.getByText('src'));
++    expect(await screen.findByText('index.ts')).toBeTruthy();
++
++    const srcCalls = loadTree.mock.calls.filter(([, path]) => path === SRC);
++    expect(srcCalls).toHaveLength(2);
++  });
++
++  it('目录加载失败时在目录下方显示中文错误信息', async () => {
++    const user = userEvent.setup();
++    const loadTree = vi.fn<FileTreeProps['loadTree']>(async (_root, path) => {
++      if (path === ROOT) {
++        return tree(ROOT, [entry('src', SRC, 'dir')]);
++      }
++      throw new Error('读取目录失败');
++    });
++    setup({ loadTree });
++
++    await screen.findByText('src');
++    await user.click(screen.getByText('src'));
++
++    expect(await screen.findByText('加载失败：读取目录失败')).toBeTruthy();
++  });
++
++  it('根目录加载失败时显示中文错误信息', async () => {
++    const loadTree = vi.fn<FileTreeProps['loadTree']>(async () => {
++      throw new Error('无法连接本地服务');
++    });
++    setup({ loadTree });
++
++    expect(await screen.findByText('加载文件树失败：无法连接本地服务')).toBeTruthy();
++  });
++});
+diff --git a/web/src/components/FileTree.tsx b/web/src/components/FileTree.tsx
+new file mode 100644
+index 0000000..5447ccf
+--- /dev/null
++++ b/web/src/components/FileTree.tsx
+@@ -0,0 +1,290 @@
++import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
++import { ChevronDown, ChevronRight } from 'lucide-react';
++import type { DirEntry, TreeResponse } from '../../../shared/types';
++
++export interface FileTreeProps {
++  root: string;
++  loadTree(root: string, path: string, showHidden: boolean): Promise<TreeResponse>;
++  onOpenFile(path: string): void;
++  showHidden: boolean;
++  onToggleHidden(): void;
++  refreshKey: number;
++}
++
++type DirState =
++  | { status: 'loading' }
++  | { status: 'loaded'; entries: DirEntry[] }
++  | { status: 'error'; message: string };
++
++interface TreeState {
++  generation: string;
++  root: DirState;
++  dirs: Map<string, DirState>;
++  expanded: ReadonlySet<string>;
++}
++
++/** 缓存键：目录路径之外，隐藏开关与刷新轮次也会让整棵树失效。 */
++function generationOf(root: string, showHidden: boolean, refreshKey: number): string {
++  return `${refreshKey}\u0000${showHidden ? '1' : '0'}\u0000${root}`;
++}
++
++function messageOf(error: unknown): string {
++  return error instanceof Error && error.message.length > 0 ? error.message : '未知错误';
++}
++
++function indentStyle(depth: number): CSSProperties {
++  return {
++    padding: `2px 8px 2px ${6 + (depth - 1) * 14}px`,
++    fontSize: 12,
++    lineHeight: 1.55,
++    whiteSpace: 'nowrap',
++  };
++}
++
++const rowBaseStyle: CSSProperties = {
++  display: 'flex',
++  alignItems: 'center',
++  gap: 4,
++  width: '100%',
++  padding: '3px 8px',
++  background: 'transparent',
++  border: 'none',
++  color: 'var(--muted)',
++  font: 'inherit',
++  fontSize: 12.5,
++  lineHeight: 1.5,
++  textAlign: 'left',
++  cursor: 'pointer',
++};
++
++/** 懒加载只读文件树：根目录初始加载，目录首次展开时拉取并按 generation 缓存。 */
++export default function FileTree({
++  root,
++  loadTree,
++  onOpenFile,
++  showHidden,
++  onToggleHidden,
++  refreshKey,
++}: FileTreeProps) {
++  const generation = generationOf(root, showHidden, refreshKey);
++  const loadTreeRef = useRef(loadTree);
++  loadTreeRef.current = loadTree;
++  const tokenRef = useRef(0);
++  const [tree, setTree] = useState<TreeState>(() => ({
++    generation,
++    root: { status: 'loading' },
++    dirs: new Map<string, DirState>(),
++    expanded: new Set<string>(),
++  }));
++  const [selectedPath, setSelectedPath] = useState<string | null>(null);
++
++  // 根目录在挂载或 generation（showHidden / refreshKey / root）变化后重新加载；
++  // token 让迟到的旧响应不会覆盖新树。
++  useEffect(() => {
++    const token = tokenRef.current + 1;
++    tokenRef.current = token;
++    let active = true;
++    setTree({
++      generation,
++      root: { status: 'loading' },
++      dirs: new Map<string, DirState>(),
++      expanded: new Set<string>(),
++    });
++    loadTreeRef
++      .current(root, root, showHidden)
++      .then((response) => {
++        if (!active || tokenRef.current !== token) {
++          return;
++        }
++        setTree((current) =>
++          current.generation === generation
++            ? { ...current, root: { status: 'loaded', entries: response.entries } }
++            : current,
++        );
++      })
++      .catch((error: unknown) => {
++        if (!active || tokenRef.current !== token) {
++          return;
++        }
++        setTree((current) =>
++          current.generation === generation
++            ? { ...current, root: { status: 'error', message: messageOf(error) } }
++            : current,
++        );
++      });
++    return () => {
++      active = false;
++    };
++  }, [generation, root, showHidden]);
++
++  const loadDir = (path: string): void => {
++    const token = tokenRef.current;
++    loadTreeRef
++      .current(root, path, showHidden)
++      .then((response) => {
++        if (tokenRef.current !== token) {
++          return;
++        }
++        setTree((current) => {
++          if (current.generation !== generation) {
++            return current;
++          }
++          const dirs = new Map(current.dirs);
++          dirs.set(path, { status: 'loaded', entries: response.entries });
++          return { ...current, dirs };
++        });
++      })
++      .catch((error: unknown) => {
++        if (tokenRef.current !== token) {
++          return;
++        }
++        setTree((current) => {
++          if (current.generation !== generation) {
++            return current;
++          }
++          const dirs = new Map(current.dirs);
++          dirs.set(path, { status: 'error', message: messageOf(error) });
++          return { ...current, dirs };
++        });
++      });
++  };
++
++  const toggleDir = (path: string): void => {
++    if (tree.expanded.has(path)) {
++      setTree((current) => {
++        if (current.generation !== generation) {
++          return current;
++        }
++        const expanded = new Set(current.expanded);
++        expanded.delete(path);
++        return { ...current, expanded };
++      });
++      return;
++    }
++
++    const cached = tree.dirs.get(path);
++    const needsLoad = cached === undefined || cached.status === 'error';
++    setTree((current) => {
++      if (current.generation !== generation) {
++        return current;
++      }
++      const expanded = new Set(current.expanded);
++      expanded.add(path);
++      if (needsLoad) {
++        const dirs = new Map(current.dirs);
++        dirs.set(path, { status: 'loading' });
++        return { ...current, dirs, expanded };
++      }
++      return { ...current, expanded };
++    });
++    if (needsLoad) {
++      loadDir(path);
++    }
++  };
++
++  const renderDirBody = (path: string, depth: number): ReactNode => {
++    const dir = tree.dirs.get(path);
++    if (dir === undefined || dir.status === 'loading') {
++      return <div style={{ ...indentStyle(depth), color: 'var(--faint)' }}>加载中…</div>;
++    }
++    if (dir.status === 'error') {
++      return (
++        <div style={{ ...indentStyle(depth), color: 'var(--err)' }}>
++          加载失败：{dir.message}
++        </div>
++      );
++    }
++    if (dir.entries.length === 0) {
++      return <div style={{ ...indentStyle(depth), color: 'var(--faint)' }}>（空目录）</div>;
++    }
++    return dir.entries.map((entry) => renderEntry(entry, depth));
++  };
++
++  const renderEntry = (item: DirEntry, depth: number): ReactNode => {
++    const isDir = item.kind === 'dir';
++    const isExpanded = isDir && tree.expanded.has(item.path);
++    const isSelected = !isDir && item.path === selectedPath;
++    return (
++      <div key={item.path}>
++        <button
++          type="button"
++          aria-expanded={isDir ? isExpanded : undefined}
++          aria-current={isSelected ? 'true' : undefined}
++          title={item.path}
++          onClick={() => {
++            if (isDir) {
++              toggleDir(item.path);
++              return;
++            }
++            setSelectedPath(item.path);
++            onOpenFile(item.path);
++          }}
++          style={{
++            ...rowBaseStyle,
++            paddingLeft: 6 + (depth - 1) * 14,
++            background: isSelected ? 'var(--accent-soft)' : 'transparent',
++            color: isSelected
++              ? 'var(--text)'
++              : isDir
++                ? 'var(--text-dim)'
++                : 'var(--muted)',
++            fontWeight: isSelected ? 600 : 400,
++          }}
++        >
++          <span
++            aria-hidden="true"
++            style={{ flex: 'none', width: 13, display: 'inline-flex', alignItems: 'center' }}
++          >
++            {isDir ? (
++              isExpanded ? (
++                <ChevronDown size={13} />
++              ) : (
++                <ChevronRight size={13} />
++              )
++            ) : null}
++          </span>
++          <span className="truncate">{item.name}</span>
++        </button>
++        {isDir && isExpanded && renderDirBody(item.path, depth + 1)}
++      </div>
++    );
++  };
++
++  const renderRoot = (): ReactNode => {
++    if (tree.root.status === 'loading') {
++      return <div style={{ ...indentStyle(1), color: 'var(--faint)' }}>加载中…</div>;
++    }
++    if (tree.root.status === 'error') {
++      return (
++        <div style={{ ...indentStyle(1), color: 'var(--err)', whiteSpace: 'normal' }}>
++          加载文件树失败：{tree.root.message}
++        </div>
++      );
++    }
++    if (tree.root.entries.length === 0) {
++      return <div style={{ ...indentStyle(1), color: 'var(--faint)' }}>（空目录）</div>;
++    }
++    return tree.root.entries.map((entry) => renderEntry(entry, 1));
++  };
++
++  return (
++    <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
++      <label
++        style={{
++          display: 'flex',
++          alignItems: 'center',
++          gap: 6,
++          padding: '2px 8px 6px',
++          color: 'var(--muted)',
++          fontSize: 11.5,
++          userSelect: 'none',
++          cursor: 'pointer',
++        }}
++      >
++        <input type="checkbox" checked={showHidden} onChange={onToggleHidden} />
++        显示隐藏文件
++      </label>
++      {renderRoot()}
++    </div>
++  );
++}

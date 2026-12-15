@@ -1,5 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
-import { HISTORY_PAGE_SIZE, type SessionSummary } from '../../shared/types';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  HISTORY_PAGE_SIZE,
+  type PermissionDecision,
+  type PermissionRequest,
+  type QuestionRequest,
+  type SessionSummary,
+} from '../../shared/types';
 import { fetchBootstrap, fetchDirs, fetchMessages } from './api';
 import { useAppStore, type AppStoreState } from './store';
 import { WsClient } from './ws';
@@ -7,8 +13,10 @@ import Composer from './components/Composer';
 import EmptyState from './components/EmptyState';
 import MessageList from './components/MessageList';
 import NewSessionDialog, { type CreateSessionInput } from './components/NewSessionDialog';
+import PendingRequests from './components/PendingRequests';
 import SessionHeader from './components/SessionHeader';
 import Sidebar from './components/Sidebar';
+import { usePermissionNotifications } from './components/useNotifications';
 
 const SCOPE_STORAGE_KEY = 'lcw.scope';
 
@@ -69,10 +77,25 @@ export default function App() {
   const history = useAppStore((state) => state.history);
   const externalConfirmed = useAppStore((state) => state.externalConfirmed);
   const connection = useAppStore((state) => state.connection);
+  const pendingPermissions = useAppStore((state) => state.pendingPermissions);
+  const pendingQuestions = useAppStore((state) => state.pendingQuestions);
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [notificationPermission, setNotificationPermission] = useState<
+    NotificationPermission | null
+  >(() => (typeof Notification === 'undefined' ? null : Notification.permission));
   const wsRef = useRef<WsClient | null>(null);
+
+  // 待审批请求列表按创建时间升序；store 记录只在事件到达时变化，身份稳定。
+  const pendingPermissionList = useMemo(
+    () => Object.values(pendingPermissions).sort((a, b) => a.createdAt - b.createdAt),
+    [pendingPermissions],
+  );
+  const pendingQuestionList = useMemo(
+    () => Object.values(pendingQuestions).sort((a, b) => a.createdAt - b.createdAt),
+    [pendingQuestions],
+  );
 
   useEffect(() => {
     const initial = loadScope();
@@ -195,6 +218,27 @@ export default function App() {
     useAppStore.getState().confirmExternal(sessionId);
   };
 
+  const handlePermissionResponse = (
+    request: PermissionRequest,
+    decision: PermissionDecision,
+  ): void => {
+    wsRef.current?.send({
+      type: 'permission_response',
+      sessionId: request.sessionId,
+      requestId: request.requestId,
+      decision,
+    });
+  };
+
+  const handleQuestionAnswer = (request: QuestionRequest, answers: Record<string, string>): void => {
+    wsRef.current?.send({
+      type: 'question_answer',
+      sessionId: request.sessionId,
+      requestId: request.requestId,
+      answers,
+    });
+  };
+
   const handleFilterChange = (patch: Partial<AppStoreState['filter']>): void => {
     useAppStore.getState().setFilter(patch);
   };
@@ -217,13 +261,27 @@ export default function App() {
   };
 
   const handleEnableNotifications = (): void => {
-    if (typeof Notification !== 'undefined' && typeof Notification.requestPermission === 'function') {
-      void Notification.requestPermission();
+    if (typeof Notification === 'undefined' || typeof Notification.requestPermission !== 'function') {
+      return;
     }
+    // 只在用户点击侧栏按钮时申请权限，绝不自动弹窗。
+    void Notification.requestPermission().then((permission) => {
+      setNotificationPermission(permission);
+    });
   };
 
-  const notificationsEnabled =
-    typeof Notification !== 'undefined' && Notification.permission === 'granted';
+  const notificationsEnabled = notificationPermission === 'granted';
+  const notificationsDenied = notificationPermission === 'denied';
+
+  // 全应用级：任一会话的待审批请求都可触发通知/标题计数；点击通知切到对应会话。
+  usePermissionNotifications({
+    permissions: pendingPermissionList,
+    questions: pendingQuestionList,
+    selectedSessionId,
+    titleOf: (sessionId) =>
+      sessions.find((session) => session.sessionId === sessionId)?.title ?? sessionId,
+    onSelectSession: handleSelect,
+  });
 
   const handleCreate = (input: CreateSessionInput): void => {
     const state = useAppStore.getState();
@@ -268,6 +326,16 @@ export default function App() {
 
   const waitingCount = sessions.filter((item) => item.status === 'waiting_permission').length;
 
+  // 只为选中会话收集待处理请求；按 requestId 去重的全局记录按 sessionId 过滤。
+  const selectedPermissions =
+    selectedSessionId === null
+      ? []
+      : pendingPermissionList.filter((request) => request.sessionId === selectedSessionId);
+  const selectedQuestions =
+    selectedSessionId === null
+      ? []
+      : pendingQuestionList.filter((request) => request.sessionId === selectedSessionId);
+
   return (
     <div className="app-shell">
       {/* 左栏：项目 / 会话 */}
@@ -280,6 +348,7 @@ export default function App() {
         showArchived={showArchived}
         waitingCount={waitingCount}
         notificationsEnabled={notificationsEnabled}
+        notificationsDenied={notificationsDenied}
         onSelect={handleSelect}
         onNewSession={openDialog}
         onRefreshSessions={handleRefreshSessions}
@@ -329,7 +398,14 @@ export default function App() {
               hasMore={history[selectedSessionId]?.hasMore ?? false}
               onLoadEarlier={handleLoadEarlier}
             />
-            {/* Task 14 插入点：权限请求 / 问题卡片（PendingRequests）。 */}
+            {/* 权限请求 / 问题卡片：压在当前会话的输入区上方。 */}
+            <PendingRequests
+              sessionId={selectedSessionId}
+              permissions={selectedPermissions}
+              questions={selectedQuestions}
+              onPermission={handlePermissionResponse}
+              onQuestion={handleQuestionAnswer}
+            />
           </>
         )}
 

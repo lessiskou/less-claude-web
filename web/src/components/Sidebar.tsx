@@ -18,6 +18,8 @@ export interface SidebarProps {
   showArchived: boolean;
   waitingCount: number;
   notificationsEnabled: boolean;
+  /** Notification.permission === 'denied'；默认 false（可选，旧调用无需改）。 */
+  notificationsDenied?: boolean;
   onSelect(sessionId: string): void;
   onNewSession(): void;
   onRefreshSessions(): void;
@@ -161,6 +163,7 @@ export default function Sidebar(props: SidebarProps) {
     showArchived,
     waitingCount,
     notificationsEnabled,
+    notificationsDenied = false,
     onSelect,
     onNewSession,
     onRefreshSessions,
@@ -173,6 +176,19 @@ export default function Sidebar(props: SidebarProps) {
   const visible = filterSessions(sessions, filter);
   const groups = groupProjects(visible, projects);
   const runningCount = sessions.filter((item) => item.status === 'running').length;
+
+  // 三态通知按钮：开启审批通知 → 通知已开启 / 通知被浏览器拒绝。
+  const notificationLabel = notificationsEnabled
+    ? '通知已开启'
+    : notificationsDenied
+      ? '通知被浏览器拒绝'
+      : '开启审批通知';
+  // aria-label 逐步状态化；未开启时保留「开启通知」，旧测试按此名点击仍可用。
+  const notificationAriaLabel = notificationsEnabled
+    ? '通知已开启'
+    : notificationsDenied
+      ? '通知被浏览器拒绝'
+      : '开启通知';
 
   const toggleGroup = (key: string) => {
     setCollapsed((current) => {
@@ -194,21 +210,6 @@ export default function Sidebar(props: SidebarProps) {
           <span style={{ color: 'var(--ok)' }}>{runningCount} 运行中</span>
           <span style={{ color: 'var(--warn)' }}>{waitingCount} 等待审批</span>
         </span>
-        <button
-          type="button"
-          aria-label={notificationsEnabled ? '通知已开启' : '开启通知'}
-          aria-pressed={notificationsEnabled}
-          onClick={onEnableNotifications}
-          className="rounded px-1.5 py-0.5 text-[13px]"
-          style={{
-            background: notificationsEnabled ? 'var(--accent-soft)' : 'transparent',
-            border: '1px solid var(--line)',
-            color: notificationsEnabled ? 'var(--accent)' : 'var(--muted)',
-            cursor: 'pointer',
-          }}
-        >
-          通知
-        </button>
       </header>
 
       <div className="flex gap-2" style={{ padding: '10px 12px', borderBottom: '1px solid var(--line)' }}>
@@ -295,6 +296,35 @@ export default function Sidebar(props: SidebarProps) {
           />
           显示已归档
         </label>
+      </div>
+
+      <div style={{ padding: '6px 12px', borderBottom: '1px solid var(--line)' }}>
+        <button
+          type="button"
+          aria-label={notificationAriaLabel}
+          aria-pressed={notificationsEnabled}
+          title="有会话等待审批时发送浏览器通知"
+          onClick={onEnableNotifications}
+          className="w-full rounded px-2 py-0.5 text-left text-[11.5px]"
+          style={{
+            background: notificationsEnabled ? 'var(--accent-soft)' : 'transparent',
+            border: `1px solid ${
+              notificationsDenied
+                ? 'rgba(224, 108, 117, 0.4)'
+                : notificationsEnabled
+                  ? 'var(--line-strong)'
+                  : 'var(--line)'
+            }`,
+            color: notificationsDenied
+              ? 'var(--err)'
+              : notificationsEnabled
+                ? 'var(--accent)'
+                : 'var(--muted)',
+            cursor: 'pointer',
+          }}
+        >
+          {notificationLabel}
+        </button>
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto">

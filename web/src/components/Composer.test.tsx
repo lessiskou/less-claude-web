@@ -493,6 +493,71 @@ describe('Composer 命令与文件补全', () => {
     }
   });
 
+  it('重渲染传入新的 loadTree 身份时不取消挂起请求也不重新请求', async () => {
+    const pending = deferred<TreeResponse>();
+    const firstLoad = vi
+      .fn<(root: string, path: string, showHidden: boolean) => Promise<TreeResponse>>()
+      .mockReturnValue(pending.promise);
+    const secondLoad = vi
+      .fn<(root: string, path: string, showHidden: boolean) => Promise<TreeResponse>>()
+      .mockResolvedValue(tree('C:/repo', [entry('other.ts', 'file')]));
+    const props = baseProps();
+    props.loadTree = firstLoad;
+    const { rerender } = render(<Composer {...props} />);
+    const el = textarea();
+
+    fireEvent.change(el, { target: { value: '@' } });
+    await waitFor(() => expect(firstLoad).toHaveBeenCalledTimes(1));
+
+    rerender(<Composer {...props} loadTree={secondLoad} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(secondLoad).not.toHaveBeenCalled();
+    expect(firstLoad).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pending.resolve(tree('C:/repo', [entry('alpha.ts', 'file')]));
+    });
+    expect(await screen.findByRole('option')).toBeTruthy();
+    expect(screen.getByRole('option').textContent).toContain('alpha.ts');
+  });
+
+  it('重渲染传入新的 loadTree 身份时不重置当前选中项', async () => {
+    const treeWithTwoFiles = tree('C:/repo', [
+      entry('alpha.ts', 'file'),
+      entry('beta.ts', 'file'),
+    ]);
+    const firstLoad = vi
+      .fn<(root: string, path: string, showHidden: boolean) => Promise<TreeResponse>>()
+      .mockResolvedValue(treeWithTwoFiles);
+    const secondLoad = vi
+      .fn<(root: string, path: string, showHidden: boolean) => Promise<TreeResponse>>()
+      .mockResolvedValue(treeWithTwoFiles);
+    const props = baseProps();
+    props.loadTree = firstLoad;
+    const { rerender } = render(<Composer {...props} />);
+    const el = textarea();
+    el.focus();
+
+    fireEvent.change(el, { target: { value: '@' } });
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(2));
+    fireEvent.keyDown(el, { key: 'ArrowDown' });
+    const selectedText = () =>
+      screen
+        .getAllByRole('option')
+        .find((option) => option.getAttribute('aria-selected') === 'true')?.textContent ?? '';
+    expect(selectedText()).toContain('beta.ts');
+
+    rerender(<Composer {...props} loadTree={secondLoad} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(selectedText()).toContain('beta.ts');
+    expect(firstLoad).toHaveBeenCalledTimes(1);
+    expect(secondLoad).not.toHaveBeenCalled();
+  });
+
   it('@ 文件树加载失败时静默降级，不阻塞发送', async () => {
     const props = baseProps();
     props.loadTree.mockRejectedValue(new Error('failed'));

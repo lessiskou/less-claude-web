@@ -127,6 +127,8 @@ export default function Composer({
   const pendingTextRef = useRef<string | null>(null);
   const pendingCaretRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const loadTreeRef = useRef(loadTree);
+  loadTreeRef.current = loadTree;
 
   const status = session?.status;
   const busy = status === 'running' || status === 'waiting_permission';
@@ -188,7 +190,7 @@ export default function Composer({
       return;
     }
     let cancelled = false;
-    loadTree(mentionRootValue, mentionLoadPath, false).then(
+    loadTreeRef.current(mentionRootValue, mentionLoadPath, false).then(
       (response) => {
         if (!cancelled) {
           setMentionState({ key: mentionLoadKey, entries: response.entries });
@@ -203,7 +205,7 @@ export default function Composer({
     return () => {
       cancelled = true;
     };
-  }, [mentionLoadKey, mentionLoadPath, mentionRootValue, loadTree]);
+  }, [mentionLoadKey, mentionLoadPath, mentionRootValue]);
 
   const commandItems = useMemo<CompletionItem[]>(() => {
     if (completion?.kind !== 'command') {

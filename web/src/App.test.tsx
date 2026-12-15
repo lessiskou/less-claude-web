@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -565,5 +565,95 @@ describe('项目目录与预览布局', () => {
     expect(shell.style.minWidth).toBe('744px');
     expect(shell.style.gridTemplateColumns).toBe('280px minmax(420px, 1fr) 44px');
     expect(screen.getByRole('button', { name: '展开预览面板' })).toBeTruthy();
+  });
+});
+
+describe('conversation_reset 竞态保护', () => {
+  it('reset 后迟到的历史响应不会写回已清空的消息、历史与统计', async () => {
+    const page = deferred<HistoryPage>();
+    apiMocks.fetchMessages.mockReturnValue(page.promise);
+    useAppStore.setState({
+      selectedSessionId: 's1',
+      messages: { s1: [userItem('old')] },
+      stats: { s1: SAMPLE_STATS },
+    });
+
+    render(<App />);
+    openSocket();
+    await waitFor(() => expect(apiMocks.fetchMessages).toHaveBeenCalledWith('s1'));
+
+    wsMocks.options!.onEvent({
+      type: 'conversation_reset',
+      sessionId: 's1',
+      newConversationId: 'conv-new',
+    });
+    expect(useAppStore.getState().messages['s1']).toEqual([
+      {
+        kind: 'system',
+        id: 'conversation-reset:conv-new',
+        text: '会话已清空',
+        level: 'info',
+      },
+    ]);
+
+    await act(async () => {
+      page.resolve({
+        items: [userItem('hist-old')],
+        offset: 0,
+        total: 1,
+        hasMore: false,
+        stats: SAMPLE_STATS,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const state = useAppStore.getState();
+    expect(state.messages['s1']).toEqual([
+      {
+        kind: 'system',
+        id: 'conversation-reset:conv-new',
+        text: '会话已清空',
+        level: 'info',
+      },
+    ]);
+    expect(state.history['s1']).toBeUndefined();
+    expect(state.stats['s1']).toEqual(ZERO_STATS);
+  });
+
+  it('reset 后迟到的统计响应不会覆盖归零统计', async () => {
+    const stats = deferred<SessionStats>();
+    apiMocks.fetchSessionStats.mockReturnValue(stats.promise);
+    useAppStore.setState({ selectedSessionId: 's1' });
+
+    render(<App />);
+    openSocket();
+
+    wsMocks.options!.onEvent({
+      type: 'result',
+      sessionId: 's1',
+      item: {
+        kind: 'turn_result',
+        id: 'r1',
+        subtype: 'success',
+        durationMs: 100,
+        costUsd: 0.01,
+        numTurns: 1,
+      },
+    });
+    await waitFor(() => expect(apiMocks.fetchSessionStats).toHaveBeenCalledWith('s1'));
+
+    wsMocks.options!.onEvent({
+      type: 'conversation_reset',
+      sessionId: 's1',
+      newConversationId: 'conv-new',
+    });
+    expect(useAppStore.getState().stats['s1']).toEqual(ZERO_STATS);
+
+    await act(async () => {
+      stats.resolve(SAMPLE_STATS);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(useAppStore.getState().stats['s1']).toEqual(ZERO_STATS);
   });
 });

@@ -116,19 +116,25 @@ export default function App() {
     setTheme(next);
   };
 
+  const resetEpochOf = (sessionId: string): number =>
+    useAppStore.getState().resetEpochs[sessionId] ?? 0;
+
   const refreshStats = (sessionId: string): void => {
     const seq = statsSeqRef.current + 1;
     statsSeqRef.current = seq;
+    const epoch = resetEpochOf(sessionId);
     void (async () => {
       try {
         const next = await fetchSessionStats(sessionId);
+        const state = useAppStore.getState();
         if (
           statsSeqRef.current !== seq ||
-          useAppStore.getState().selectedSessionId !== sessionId
+          state.selectedSessionId !== sessionId ||
+          resetEpochOf(sessionId) !== epoch
         ) {
           return;
         }
-        useAppStore.getState().setStats(sessionId, next);
+        state.setStats(sessionId, next);
       } catch {
         // 统计刷新失败不打断对话，下次加载或回合结束时重试。
       }
@@ -186,9 +192,15 @@ export default function App() {
             const selected = useAppStore.getState().selectedSessionId;
             if (selected !== null) {
               client.send({ type: 'subscribe', sessionId: selected });
+              const epoch = resetEpochOf(selected);
               try {
                 const page = await fetchMessages(selected);
-                useAppStore.getState().mergeHistory(selected, page);
+                const current = useAppStore.getState();
+                if (
+                  (current.resetEpochs[selected] ?? 0) === epoch
+                ) {
+                  current.mergeHistory(selected, page);
+                }
               } catch {
                 // 会话可能尚无历史。
               }
@@ -209,10 +221,14 @@ export default function App() {
   /** 与 WS open 处理同序：先订阅（拿到实时事件）再拉历史并合并，直播消息不被覆盖。 */
   const loadSession = (sessionId: string): void => {
     wsRef.current?.send({ type: 'subscribe', sessionId });
+    const epoch = resetEpochOf(sessionId);
     void (async () => {
       try {
         const page = await fetchMessages(sessionId);
-        useAppStore.getState().mergeHistory(sessionId, page);
+        const current = useAppStore.getState();
+        if ((current.resetEpochs[sessionId] ?? 0) === epoch) {
+          current.mergeHistory(sessionId, page);
+        }
       } catch {
         // 会话可能尚无历史（新建中或空会话）。
       }
@@ -237,11 +253,15 @@ export default function App() {
       return;
     }
     const offset = Math.max(0, entry.offset - HISTORY_PAGE_SIZE);
+    const epoch = resetEpochOf(sessionId);
     setLoadingEarlier(true);
     void (async () => {
       try {
         const page = await fetchMessages(sessionId, { limit: HISTORY_PAGE_SIZE, offset });
-        useAppStore.getState().prependHistory(sessionId, page);
+        const current = useAppStore.getState();
+        if ((current.resetEpochs[sessionId] ?? 0) === epoch) {
+          current.prependHistory(sessionId, page);
+        }
       } catch {
         // 保留 hasMore，按钮可重试。
       } finally {
@@ -430,7 +450,7 @@ export default function App() {
         <ProjectFilesPanel
           key={selectedSessionId ?? 'none'}
           cwd={selected?.cwd ?? null}
-          loadTree={(root, path, showHidden) => fileApi.fetchTree(root, path, showHidden)}
+          loadTree={fileApi.fetchTree}
           onOpenFile={setSelectedFilePath}
         />
       </aside>
@@ -506,7 +526,7 @@ export default function App() {
                 : FALLBACK_COMMANDS
             }
             mentionRoot={selected?.cwd ?? null}
-            loadTree={(root, path, showHidden) => fileApi.fetchTree(root, path, showHidden)}
+            loadTree={fileApi.fetchTree}
             onSend={handleSend}
             onInterrupt={handleInterrupt}
             onExternalConfirm={handleExternalConfirm}
@@ -523,8 +543,8 @@ export default function App() {
           key={selectedSessionId ?? 'none'}
           cwd={selected?.cwd ?? null}
           selectedPath={selectedFilePath}
-          loadFile={(root, path) => fileApi.fetchFile(root, path)}
-          rawUrl={(root, path) => fileApi.rawFileUrl(root, path)}
+          loadFile={fileApi.fetchFile}
+          rawUrl={fileApi.rawFileUrl}
           theme={theme}
           onClose={() => setSelectedFilePath(null)}
           onCollapsedChange={setFilesCollapsed}

@@ -35,6 +35,8 @@ export interface AppStoreState {
   history: Record<string, HistoryEntry>;
   stats: Record<string, SessionStats>;
   commands: Record<string, SlashCommandInfo[]>;
+  /** 每会话 conversation_reset 代际：用于丢弃 reset 前发出的迟到历史/统计响应。 */
+  resetEpochs: Record<string, number>;
   /** 已加载历史页覆盖的条目 id（每会话）：用于把「更早已加载」与「直播尾部」分开合并。 */
   loadedHistoryIds: Record<string, ReadonlySet<string>>;
   streaming: Record<string, { messageId: string; blocks: AssistantBlock[] } | null>;
@@ -162,6 +164,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   history: {},
   stats: {},
   commands: {},
+  resetEpochs: {},
   loadedHistoryIds: {},
   streaming: {},
   pendingPermissions: {},
@@ -386,6 +389,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           history,
           loadedHistoryIds,
           stats: { ...state.stats, [event.sessionId]: zeroStats() },
+          resetEpochs: {
+            ...state.resetEpochs,
+            [event.sessionId]: (state.resetEpochs[event.sessionId] ?? 0) + 1,
+          },
         });
         return;
       }

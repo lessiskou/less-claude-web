@@ -119,3 +119,20 @@ Preflight verdict: no unresolved task/global conflict remains after the rulings 
 - Task 8 ⚠️ resolution: production emit wiring is Task 9's job per plan (manager+broker emit into a late-bound hub broadcast closure); carry as an explicit Task 9 dispatch requirement and app-test check.
 - Task 8 ⚠️ resolution: REST bootstrap reuse is Task 9's job per plan (`context.buildBootstrap` shared by REST/WS); carry as an explicit Task 9 dispatch requirement.
 - Task 8: complete (commits bd29a1f..b718f09, review clean).
+- Task 9: Ruling: manual Step 6 may run `npx tsx server/index.ts --dev` directly (same startup path, no watcher) if `tsx watch` cannot be cleanly stopped in this environment; the requirement is a real 127.0.0.1 health response and clean shutdown. Cost if wrong: none for startup verification.
+- Task 9: app tests must construct the context with `dev: true` so `buildApp` skips static `web/dist` (which does not exist until Task 11); static serving is verified in Task 16.
+- Task 9: dispatched to implementer `adc8de5f5bb88d181` (general-purpose, sonnet); BASE `31bfd6c`; brief `task-9-brief.md`; report `task-9-report.md`. Waiting.
+- Task 9: implementer `adc8de5f5bb88d181` was stopped by the user mid-task. No task report and no final task commit; uncommitted work was saved as WIP commit `f441dad` (`wip: Task 9 应用装配进行中（用户暂停）`), 5 files: server/context.ts, server/routes/session-routes.ts, server/app.ts, server/index.ts, tests/server/app.test.ts.
+- Task 9 WIP state at `f441dad`: `npm run typecheck` exit 0; `npm test -- tests/server/app.test.ts` 3/3 pass (log `task-9-wip-test.log`). NOT done: manual real-server boot (Step 6), full `npm test`/lint, report, task review. Test output has Fastify JSON logger noise (app tests use `dev:true` while logger follows `config.dev`) — must be fixed or explicitly ruled on resume so test output is pristine.
+
+## Resume state (user request, 2026-12-15)
+
+- Progress: Tasks 1–8 complete and reviewed clean. Task 9 is IN PROGRESS and unreviewed; WIP commit `f441dad` sits on top of BASE `31bfd6c`.
+- Current HEAD `f441dad` (WIP). Branch `worktree-claude-code-web-cockpit`, repo `D:\Documents\GitHub\less-claude-web`.
+- Baseline before Task 9: at `31bfd6c`, lint 0, typecheck 0, 118/118 tests (13 files).
+- Task 9 resume options: (a) same machine/session — resume implementer `adc8de5f5bb88d181` with "continue Task 9 from WIP f441dad"; (b) fresh implementer — dispatch with BASE `31bfd6c`, brief `task-9-brief.md`, report `task-9-report.md`, carrying WIP `f441dad` as existing work to verify/finish (manual Step 6, full suite, report, final commit). Task 9 review range is `31bfd6c..final-head` and includes the WIP commit.
+- Task 9 WIP issue to rule on resume: app test output is noisy because `Fastify({ logger: config.dev })` runs with tests' `dev:true`; test output must be pristine. Options: add an explicit logger flag to `buildApp` (e.g. `buildApp(context, { logger? })`) or default logger off in tests.
+- Task 8 minors deferred and ⚠️ resolutions are listed above; the final whole-branch review must triage them.
+- Briefs: task-1..13 exist in this workspace; task-14..16 need `task-brief` script runs.
+- Environment: Node 22.23.5 / npm 10.9.9; `node_modules` installed (483 packages). Auto-mode classifier (`volcengine/deepseek-v4.1-flash`) failed intermittently with HTTP 400 during the session; Bash retries eventually succeeded.
+- Next action: finish Task 9 (resume options above) → review/fix loop → Task 10 (fs service, path safety) → Tasks 11–15 → Task 16; final whole-branch review; merge gate `npm run lint && npm run typecheck && npm test && npm run build`; Task 16 manual checklist.

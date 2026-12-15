@@ -15,6 +15,7 @@ import type {
 
 export class FakeQueryHandle implements RuntimeQueryHandle {
   readonly receivedPrompts: SDKUserMessage[] = [];
+  interruptCalls = 0;
   private readonly input: RuntimeQueryInput;
   private readonly queue: SDKMessage[] = [];
   private readonly waiters: Array<() => void> = [];
@@ -106,7 +107,7 @@ export class FakeQueryHandle implements RuntimeQueryHandle {
   }
 
   async interrupt(): Promise<void> {
-    return;
+    this.interruptCalls += 1;
   }
 
   async setModel(model?: string): Promise<void> {

@@ -1,0 +1,143 @@
+@import "tailwindcss";
+
+/* ---------------------------------------------------------------------------
+   Claude Code 驾驶舱 — dark developer theme tokens.
+   Blue-tinted instrument panel: quiet surfaces, hairline structure, semantic
+   status colors carry the only saturated accents.
+--------------------------------------------------------------------------- */
+:root {
+  color-scheme: dark;
+
+  --bg: #0f141b;
+  --panel: #151b24;
+  --raised: #1a212c;
+  --line: #242d3a;
+  --line-strong: #303b4c;
+
+  --text: #d8dee9;
+  --text-dim: #aab3c2;
+  --muted: #8b95a7;
+  --faint: #5c6675;
+
+  --accent: #6c9bff;
+  --accent-soft: rgba(108, 155, 255, 0.14);
+
+  --ok: #5bb98c;
+  --warn: #e0a458;
+  --err: #e06c75;
+
+  --sans: ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas,
+    "Noto Sans Mono CJK SC", monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+code,
+pre,
+.mono {
+  font-family: var(--mono);
+}
+
+/* --- three-pane skeleton --------------------------------------------------- */
+
+.app-shell {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr) 320px;
+  height: 100%;
+  overflow: hidden;
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+}
+
+.pane-side {
+  border-right: 1px solid var(--line);
+}
+
+.pane-files {
+  border-left: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.pane-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--raised);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.pane-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}
+
+.pane-foot {
+  flex: none;
+  padding: 10px 12px;
+  background: var(--raised);
+  border-top: 1px solid var(--line);
+}
+
+.placeholder-line {
+  height: 10px;
+  border-radius: 3px;
+  background: var(--line);
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: none;
+}
+
+.status-dot.is-idle {
+  background: var(--faint);
+}
+
+.status-dot.is-running {
+  background: var(--ok);
+}
+
+.status-dot.is-waiting {
+  background: var(--warn);
+}
+
+.status-dot.is-error {
+  background: var(--err);
+}

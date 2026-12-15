@@ -76,7 +76,16 @@ export default function App() {
       onStatus: (status) => {
         useAppStore.getState().setConnection(status);
         if (status === 'open') {
-          // 每次打开（含重连）都是服务端的新客户端：重拉 bootstrap/历史并重新订阅。
+          // 每次打开（含重连）都是服务端的新客户端（记录初始 scope=default）：
+          // 先上报已恢复的范围，使后续按客户端范围广播的 sessions_updated 不丢内部/归档会话。
+          const scopeState = useAppStore.getState();
+          client.send({
+            type: 'refresh_sessions',
+            scope: scopeState.showInternal ? 'all' : 'default',
+            includeArchived: scopeState.showArchived,
+          });
+          // 重拉 bootstrap；选中会话先订阅（拿到实时事件）再拉历史并合并，
+          // 避免快照到订阅落地之间到达的消息被整体替换掉。
           void (async () => {
             const state = useAppStore.getState();
             try {
@@ -90,13 +99,13 @@ export default function App() {
             }
             const selected = useAppStore.getState().selectedSessionId;
             if (selected !== null) {
+              client.send({ type: 'subscribe', sessionId: selected });
               try {
                 const page = await fetchMessages(selected);
-                useAppStore.getState().setHistory(selected, page);
+                useAppStore.getState().mergeHistory(selected, page);
               } catch {
                 // 会话可能尚无历史。
               }
-              client.send({ type: 'subscribe', sessionId: selected });
             }
           })();
         }

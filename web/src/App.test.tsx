@@ -1,0 +1,184 @@
+import { render, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BootstrapPayload, ChatItem, HistoryPage } from '../../shared/types';
+import { useAppStore } from './store';
+
+/** 捕获 WsClient 构造参数与 send 调用，供测试手动触发 onStatus('open')。 */
+const wsMocks = vi.hoisted(() => ({
+  send: vi.fn<(message: unknown) => void>(),
+  connect: vi.fn<() => void>(),
+  close: vi.fn<() => void>(),
+  options: null as {
+    onEvent: (event: unknown) => void;
+    onStatus: (status: string) => void;
+  } | null,
+}));
+
+const apiMocks = vi.hoisted(() => ({
+  fetchBootstrap: vi.fn<(scope: string, includeArchived: boolean) => Promise<BootstrapPayload>>(),
+  fetchMessages: vi.fn<(sessionId: string) => Promise<HistoryPage>>(),
+  fetchDirs: vi.fn<() => Promise<never>>(),
+}));
+
+vi.mock('./ws', () => ({
+  WsClient: class {
+    readonly status = 'closed';
+    constructor(options: { onEvent: (event: unknown) => void; onStatus: (status: string) => void }) {
+      wsMocks.options = options;
+    }
+    connect(): void {
+      wsMocks.connect();
+    }
+    send(message: unknown): void {
+      wsMocks.send(message);
+    }
+    close(): void {
+      wsMocks.close();
+    }
+  },
+}));
+
+vi.mock('./api', () => ({
+  fetchBootstrap: apiMocks.fetchBootstrap,
+  fetchMessages: apiMocks.fetchMessages,
+  fetchDirs: apiMocks.fetchDirs,
+}));
+
+import App from './App';
+
+function bootstrapPayload(): BootstrapPayload {
+  return {
+    sessions: [],
+    projects: [],
+    allowedRoots: [],
+    defaultModel: null,
+    defaultPermissionMode: 'default',
+    pendingPermissions: [],
+    pendingQuestions: [],
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function userItem(id: string): ChatItem {
+  return { kind: 'user', id, text: `消息 ${id}` };
+}
+
+function openSocket(): void {
+  expect(wsMocks.options).not.toBeNull();
+  wsMocks.options!.onStatus('open');
+}
+
+beforeEach(() => {
+  wsMocks.send.mockClear();
+  wsMocks.connect.mockClear();
+  wsMocks.close.mockClear();
+  wsMocks.options = null;
+  apiMocks.fetchBootstrap.mockReset();
+  apiMocks.fetchMessages.mockReset();
+  apiMocks.fetchDirs.mockReset();
+  apiMocks.fetchBootstrap.mockResolvedValue(bootstrapPayload());
+  localStorage.clear();
+  useAppStore.setState({
+    connection: 'closed',
+    sessions: [],
+    projects: [],
+    selectedSessionId: null,
+    filter: { query: '', kind: 'all' },
+    showInternal: false,
+    showArchived: false,
+    messages: {},
+    history: {},
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('App WS open 处理', () => {
+  it('恢复的范围在 open 时通过 refresh_sessions 同步给服务端客户端记录', async () => {
+    localStorage.setItem('lcw.scope', JSON.stringify({ showInternal: true, showArchived: true }));
+    render(<App />);
+
+    // mount effect 已从 localStorage 恢复范围
+    expect(useAppStore.getState().showInternal).toBe(true);
+    expect(useAppStore.getState().showArchived).toBe(true);
+
+    openSocket();
+
+    // 修复点：新客户端记录默认 scope=default，必须在 open 时上报已恢复的范围。
+    expect(wsMocks.send).toHaveBeenCalledWith({
+      type: 'refresh_sessions',
+      scope: 'all',
+      includeArchived: true,
+    });
+    // 既有行为保持：bootstrap 按同一范围重拉。
+    await waitFor(() => expect(apiMocks.fetchBootstrap).toHaveBeenCalledWith('all', true));
+    await waitFor(() => {
+      expect(useAppStore.getState().connection).toBe('open');
+    });
+    // 无选中会话时不发 subscribe / 不拉历史。
+    expect(wsMocks.send).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'subscribe' }),
+    );
+    expect(apiMocks.fetchMessages).not.toHaveBeenCalled();
+  });
+
+  it('默认范围上报 default/false', () => {
+    render(<App />);
+    openSocket();
+    expect(wsMocks.send).toHaveBeenCalledWith({
+      type: 'refresh_sessions',
+      scope: 'default',
+      includeArchived: false,
+    });
+  });
+
+  it('先发 subscribe 再拉历史，历史用 mergeHistory 合并（既有直播消息不被覆盖）', async () => {
+    const page = deferred<HistoryPage>();
+    apiMocks.fetchMessages.mockReturnValue(page.promise);
+    useAppStore.setState({
+      selectedSessionId: 's1',
+      messages: { s1: [userItem('live-1')] },
+    });
+
+    render(<App />);
+    openSocket();
+
+    // 历史请求挂起期间，subscribe 必须已经发出（调用顺序钉死）。
+    await waitFor(() => expect(apiMocks.fetchMessages).toHaveBeenCalledWith('s1'));
+    const subscribeCallIndex = wsMocks.send.mock.calls.findIndex(
+      (call) => (call[0] as { type?: string }).type === 'subscribe',
+    );
+    expect(subscribeCallIndex).toBeGreaterThanOrEqual(0);
+    expect(wsMocks.send.mock.calls[subscribeCallIndex]).toEqual([
+      { type: 'subscribe', sessionId: 's1' },
+    ]);
+    expect(
+      wsMocks.send.mock.invocationCallOrder[subscribeCallIndex]!,
+    ).toBeLessThan(apiMocks.fetchMessages.mock.invocationCallOrder[0]!);
+
+    // 历史落地：合并而非整体替换，订阅前已存在的直播消息存活。
+    page.resolve({
+      items: [userItem('hist-1')],
+      offset: 0,
+      total: 1,
+      hasMore: false,
+    });
+    await waitFor(() => {
+      const ids = (useAppStore.getState().messages.s1 ?? []).map((item) => item.id);
+      expect(ids).toContain('hist-1');
+    });
+    const ids = (useAppStore.getState().messages.s1 ?? []).map((item) => item.id);
+    expect(ids).toEqual(['hist-1', 'live-1']);
+  });
+});

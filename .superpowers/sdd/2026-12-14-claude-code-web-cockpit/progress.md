@@ -97,3 +97,14 @@ Preflight verdict: no unresolved task/global conflict remains after the rulings 
 - Briefs already generated: task-1 through task-13 (in this workspace). Tasks 14–16 briefs need `task-brief` script runs.
 - Plan copy in worktree (`docs/superpowers/plans/2026-12-14-claude-code-web-cockpit.md`) is intentionally untracked; do not commit it.
 - Next action: Task 8 dispatch → review → fix loop if needed, then Tasks 9–16 per ledger pattern, final whole-branch review, merge gate (`npm run lint && npm run typecheck && npm test && npm run build`) and Task 16 manual checklist.
+
+## Resume state (new machine, 2026-12-15)
+
+- Repo checked out at `D:\Documents\GitHub\less-claude-web` on branch `worktree-claude-code-web-cockpit`; HEAD = `5029eb5` (plan/ledger save commit). Feature branch, not main.
+- Ruling: Task 8 BASE = the HEAD commit after this ledger update (was `5029eb5` before the ledger commit), not `94d08ba` from the earlier resume note; using `94d08ba` would fold ~21k lines of plan/ledger artifacts into the Task 8 review package. Cost if wrong: none — review range stays task-scoped.
+- Baseline on this machine (2026-12-15, HEAD `5029eb5` before the ledger commit): `npm install` added 483 packages; `npm run lint` exit 0; `npm run typecheck` exit 0; `npm test` 105/105 in 11 files.
+- Task 8 interface check before dispatch: `PermissionBroker` exposes only global `getPendingPermissions()`/`getPendingQuestions()` (no per-session getters). Ruling: `subscribe` replay filters these by `request.sessionId`; do not add broker methods (shared/runtime interfaces are frozen).
+- Task 8 interface check: `SessionCatalog.allowedRoots()` already includes runtime cwds via its `runtimeSessions` dep, while `RuntimeManager.getActiveCwds()` returns only active ones. Ruling: bootstrap computes `catalog.allowedRoots()` plus `manager.getActiveCwds()`, deduped case-insensitively (catalog casing wins); this satisfies the brief even if a test wires the catalog without the manager callback.
+- Task 8 ordering ruling: `create_session` → `manager.createSession` → `await catalog.refresh()` → `broadcastSessions()`; `session_state` comes from manager callbacks only. No `sessions_updated` before refresh.
+- Blocker: auto-mode classifier (`volcengine/deepseek-v4.1-flash`) returns HTTP 400, so Bash is denied and cannot be evaluated; retry was denied too. `node_modules` is absent on this machine, and `npm install`, tests, lint, typecheck, and commits all require Bash. Task 8 remains unstarted until the classifier is fixed or auto mode is changed.
+- Task 8 implementer `a6329dbb2e6ae2659` from the prior machine left no files/commits; nothing to clean up.

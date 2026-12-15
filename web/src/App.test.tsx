@@ -47,7 +47,6 @@ const apiMocks = vi.hoisted(() => ({
   fetchBootstrap: vi.fn<(scope: string, includeArchived: boolean) => Promise<BootstrapPayload>>(),
   fetchMessages: vi.fn<(sessionId: string) => Promise<HistoryPage>>(),
   fetchSessionStats: vi.fn<(sessionId: string) => Promise<SessionStats>>(),
-  fetchDirs: vi.fn<() => Promise<never>>(),
   fetchTree: vi.fn<(root: string, path: string, showHidden: boolean) => Promise<TreeResponse>>(),
   fetchFile: vi.fn<(root: string, path: string) => Promise<FilePreviewResponse>>(),
   rawFileUrl: vi.fn<(root: string, path: string) => string>(),
@@ -75,7 +74,6 @@ vi.mock('./api', () => ({
   fetchBootstrap: apiMocks.fetchBootstrap,
   fetchMessages: apiMocks.fetchMessages,
   fetchSessionStats: apiMocks.fetchSessionStats,
-  fetchDirs: apiMocks.fetchDirs,
   fetchTree: apiMocks.fetchTree,
   fetchFile: apiMocks.fetchFile,
   rawFileUrl: apiMocks.rawFileUrl,
@@ -136,7 +134,6 @@ beforeEach(() => {
   apiMocks.fetchBootstrap.mockReset();
   apiMocks.fetchMessages.mockReset();
   apiMocks.fetchSessionStats.mockReset();
-  apiMocks.fetchDirs.mockReset();
   apiMocks.fetchTree.mockReset();
   apiMocks.fetchFile.mockReset();
   apiMocks.rawFileUrl.mockReset();
@@ -368,5 +365,49 @@ describe('Claude Code 版本显示', () => {
     openSocket();
 
     expect(await screen.findByText('Claude Code 2.1.347')).toBeTruthy();
+  });
+});
+
+describe('按项目新建会话', () => {
+  it('点击项目 + 打开固定 cwd 对话框并以该 cwd 发送 create_session', async () => {
+    const user = userEvent.setup();
+    apiMocks.fetchMessages.mockResolvedValue({
+      items: [],
+      offset: 0,
+      total: 0,
+      hasMore: false,
+      stats: ZERO_STATS,
+    });
+    const payload = bootstrapPayload();
+    const projectSession = webSession('s-alpha', { title: 'alpha 会话', cwd: 'C:/repo/alpha' });
+    payload.sessions = [projectSession];
+    payload.projects = [
+      { key: 'p-alpha', name: 'alpha', cwd: 'C:/repo/alpha', sessions: [projectSession] },
+    ];
+    apiMocks.fetchBootstrap.mockResolvedValue(payload);
+    apiMocks.fetchTree.mockResolvedValue({ root: 'C:/repo/alpha', path: 'C:/repo/alpha', entries: [] });
+
+    render(<App />);
+    openSocket();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '在 alpha 新建会话' })).toBeTruthy(),
+    );
+
+    await user.click(screen.getByRole('button', { name: '在 alpha 新建会话' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('C:/repo/alpha');
+
+    await user.type(screen.getByLabelText('首条消息'), '新会话提示');
+    await user.click(screen.getByRole('button', { name: '创建会话' }));
+
+    expect(wsMocks.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'create_session',
+        cwd: 'C:/repo/alpha',
+        prompt: '新会话提示',
+        permissionMode: 'default',
+      }),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

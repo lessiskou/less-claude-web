@@ -32,14 +32,14 @@ const sessions: SessionSummary[] = [
 
 describe('EmptyState', () => {
   it('显示运行中 / 等待审批计数', () => {
-    render(<EmptyState sessions={sessions} onSelect={vi.fn()} onNewSession={vi.fn()} />);
+    render(<EmptyState sessions={sessions} onSelect={vi.fn()} />);
 
     expect(screen.getByText('1 运行中')).toBeTruthy();
     expect(screen.getByText('1 等待审批')).toBeTruthy();
   });
 
   it('最多显示 5 条最近会话', () => {
-    render(<EmptyState sessions={sessions} onSelect={vi.fn()} onNewSession={vi.fn()} />);
+    render(<EmptyState sessions={sessions} onSelect={vi.fn()} />);
 
     expect(screen.getByText('会话 1')).toBeTruthy();
     expect(screen.getByText('会话 2')).toBeTruthy();
@@ -53,7 +53,7 @@ describe('EmptyState', () => {
   it('按 lastModified 降序展示，点击行调用 onSelect', async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
-    render(<EmptyState sessions={sessions} onSelect={onSelect} onNewSession={vi.fn()} />);
+    render(<EmptyState sessions={sessions} onSelect={onSelect} />);
 
     const rows = screen.getAllByRole('button').filter((el) => el.textContent?.includes('会话 '));
     expect(rows).toHaveLength(5);
@@ -64,20 +64,19 @@ describe('EmptyState', () => {
     expect(onSelect).toHaveBeenCalledWith('s1');
   });
 
-  it('快捷新建按钮调用 onNewSession', async () => {
-    const user = userEvent.setup();
-    const onNewSession = vi.fn();
-    render(<EmptyState sessions={sessions} onSelect={vi.fn()} onNewSession={onNewSession} />);
+  it('不提供全局新建会话按钮', () => {
+    render(<EmptyState sessions={sessions} onSelect={vi.fn()} />);
 
-    await user.click(screen.getByRole('button', { name: '新建会话' }));
-    expect(onNewSession).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /新建会话/ })).toBeNull();
   });
 
-  it('空列表时计数为 0 且不渲染会话行', () => {
-    render(<EmptyState sessions={[]} onSelect={vi.fn()} onNewSession={vi.fn()} />);
+  it('空列表时计数为 0、不渲染会话行，并提示到项目 + 或终端创建', () => {
+    render(<EmptyState sessions={[]} onSelect={vi.fn()} />);
 
     expect(screen.getByText('0 运行中')).toBeTruthy();
     expect(screen.getByText('0 等待审批')).toBeTruthy();
-    expect(screen.queryAllByRole('button')).toHaveLength(1); // 仅快捷新建按钮
+    expect(screen.queryAllByRole('button')).toHaveLength(0);
+    expect(screen.getByText(/请在终端创建项目会话/)).toBeTruthy();
+    expect(screen.getByText(/\+/)).toBeTruthy();
   });
 });

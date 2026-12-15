@@ -1,5 +1,5 @@
 import { useState, type CSSProperties } from 'react';
-import { ChevronDown, ChevronRight, Moon, Sun } from 'lucide-react';
+import { ChevronDown, ChevronRight, Moon, Plus, Sun } from 'lucide-react';
 import type {
   ProjectGroup,
   SessionSource,
@@ -24,7 +24,7 @@ export interface SidebarProps {
   theme: Theme;
   claudeCodeVersion: string | null;
   onSelect(sessionId: string): void;
-  onNewSession(): void;
+  onNewSession(cwd: string): void;
   onRefreshSessions(): void;
   onFilterChange(patch: Partial<AppStoreState['filter']>): void;
   onScopeChange(showInternal: boolean, showArchived: boolean): void;
@@ -229,19 +229,6 @@ export default function Sidebar(props: SidebarProps) {
           className="w-full rounded px-2 py-1 text-[13px]"
           style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--line)' }}
         />
-        <button
-          type="button"
-          onClick={onNewSession}
-          className="rounded px-2 py-1 text-[13px] whitespace-nowrap"
-          style={{
-            background: 'var(--accent-soft)',
-            color: 'var(--accent)',
-            border: '1px solid var(--line-strong)',
-            cursor: 'pointer',
-          }}
-        >
-          新建会话
-        </button>
       </div>
 
       <div
@@ -388,6 +375,23 @@ export default function Sidebar(props: SidebarProps) {
                   >
                     {group.sessions.length}
                   </span>
+                  {group.cwd !== undefined && group.cwd.length > 0 && (
+                    <button
+                      type="button"
+                      aria-label={`在 ${group.name} 新建会话`}
+                      title={`在 ${group.name} 新建会话`}
+                      onClick={() => onNewSession(group.cwd!)}
+                      className="flex items-center rounded p-1"
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        color: 'var(--muted)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Plus size={14} />
+                    </button>
+                  )}
                 </div>
                 {!isCollapsed &&
                   group.sessions.map((item) => {

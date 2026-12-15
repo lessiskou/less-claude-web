@@ -4,7 +4,6 @@ import { relativeTime } from '../format';
 export interface EmptyStateProps {
   sessions: SessionSummary[];
   onSelect(sessionId: string): void;
-  onNewSession(): void;
 }
 
 /** 状态点：绿=running、琥珀=waiting_permission、灰=idle、红=error、空心=external。 */
@@ -29,8 +28,8 @@ function StatusDot({ status }: { status: SessionStatus }) {
   return <span aria-hidden="true" className={className} />;
 }
 
-/** 无选中会话时的中栏空状态：计数 + 最近 5 条 + 快捷新建。 */
-export default function EmptyState({ sessions, onSelect, onNewSession }: EmptyStateProps) {
+/** 无选中会话时的中栏空状态：计数 + 最近 5 条；新建入口在左侧各项目上。 */
+export default function EmptyState({ sessions, onSelect }: EmptyStateProps) {
   const runningCount = sessions.filter((item) => item.status === 'running').length;
   const waitingCount = sessions.filter((item) => item.status === 'waiting_permission').length;
   const recent = [...sessions]
@@ -44,7 +43,7 @@ export default function EmptyState({ sessions, onSelect, onNewSession }: EmptySt
     >
       <div>
         <h2 style={{ margin: 0, fontSize: 14, fontWeight: 600, color: 'var(--text)' }}>
-          选择一个会话，或新建一个会话
+         选择一个会话
         </h2>
         <div className="mt-1 flex gap-3 text-[12px]">
           <span style={{ color: 'var(--ok)' }}>{runningCount} 运行中</span>
@@ -58,7 +57,7 @@ export default function EmptyState({ sessions, onSelect, onNewSession }: EmptySt
         </div>
         {recent.length === 0 ? (
           <p style={{ margin: 0, color: 'var(--faint)', fontSize: 13 }}>
-            暂无会话。点击下方按钮创建第一个会话。
+            暂无会话。请在终端创建项目会话，或点击左侧项目旁的 + 新建会话。
           </p>
         ) : (
           <div style={{ border: '1px solid var(--line)', borderRadius: 4, overflow: 'hidden' }}>
@@ -89,22 +88,6 @@ export default function EmptyState({ sessions, onSelect, onNewSession }: EmptySt
           </div>
         )}
       </section>
-
-      <div>
-        <button
-          type="button"
-          onClick={onNewSession}
-          className="rounded px-3 py-1.5 text-[13px]"
-          style={{
-            background: 'var(--accent-soft)',
-            border: '1px solid var(--line-strong)',
-            color: 'var(--accent)',
-            cursor: 'pointer',
-          }}
-        >
-          新建会话
-        </button>
-      </div>
     </div>
   );
 }

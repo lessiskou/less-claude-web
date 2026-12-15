@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { PERMISSION_MODES } from '../../../shared/types';
-import type { DirsResponse, DirEntry, PermissionMode } from '../../../shared/types';
+import type { PermissionMode } from '../../../shared/types';
 
 export interface CreateSessionInput {
   sessionId: string;
@@ -13,7 +13,7 @@ export interface CreateSessionInput {
 
 export interface NewSessionDialogProps {
   open: boolean;
-  browseDirs: (path?: string) => Promise<DirsResponse>;
+  cwd: string;
   generateId?: () => string;
   onCreate(input: CreateSessionInput): void;
   onClose(): void;
@@ -35,8 +35,6 @@ const PERMISSION_LABEL: Record<PermissionMode, string> = {
   dontAsk: '不询问、直接拒绝本会询问的操作',
   bypassPermissions: '跳过全部权限检查（红色警告）',
 };
-
-const DIR_ERROR_TEXT = '无法读取目录，请检查路径是否可用。';
 
 function defaultGenerateId(): string {
   return crypto.randomUUID();
@@ -68,81 +66,30 @@ const sectionStyle: CSSProperties = {
   gap: 8,
 };
 
-/** 新建会话对话框：目录浏览 + 首条消息 + 模型 + 权限模式。 */
+/** 新建会话对话框：固定项目目录 + 首条消息 + 模型 + 权限模式。 */
 export default function NewSessionDialog({
   open,
-  browseDirs,
+  cwd,
   generateId = defaultGenerateId,
   onCreate,
   onClose,
 }: NewSessionDialogProps) {
-  const browseRef = useRef(browseDirs);
-  browseRef.current = browseDirs;
-
-  const [path, setPath] = useState('');
-  const [pathInput, setPathInput] = useState('');
-  const [parent, setParent] = useState<string | null>(null);
-  const [entries, setEntries] = useState<DirEntry[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [cwd, setCwd] = useState('');
   const [prompt, setPrompt] = useState('');
   const [modelChoice, setModelChoice] = useState('');
   const [customModel, setCustomModel] = useState('');
   const [mode, setMode] = useState<PermissionMode>('default');
   const [bypassConfirmed, setBypassConfirmed] = useState(false);
 
-  const navigate = async (target: string | undefined, select: boolean): Promise<void> => {
-    setError(null);
-    try {
-      const result = await browseRef.current(target);
-      setPath(result.path);
-      setPathInput(result.path);
-      setParent(result.parent);
-      setEntries(result.entries);
-      if (select) {
-        setCwd(result.path);
-      }
-    } catch {
-      setError(DIR_ERROR_TEXT);
-    }
-  };
-
-  // 打开时重置表单并载入初始目录（初始路径不作为 cwd，需用户显式选择）。
+  // 每次打开重置表单。
   useEffect(() => {
     if (!open) {
       return;
     }
-    setPath('');
-    setPathInput('');
-    setParent(null);
-    setEntries([]);
-    setError(null);
-    setCwd('');
     setPrompt('');
     setModelChoice('');
     setCustomModel('');
     setMode('default');
     setBypassConfirmed(false);
-    let cancelled = false;
-    void (async () => {
-      try {
-        const result = await browseRef.current(undefined);
-        if (cancelled) {
-          return;
-        }
-        setPath(result.path);
-        setPathInput(result.path);
-        setParent(result.parent);
-        setEntries(result.entries);
-      } catch {
-        if (!cancelled) {
-          setError(DIR_ERROR_TEXT);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
   }, [open]);
 
   useEffect(() => {
@@ -162,7 +109,6 @@ export default function NewSessionDialog({
     return null;
   }
 
-  const dirEntries = entries.filter((entry) => entry.kind === 'dir');
   const custom = customModel.trim();
   const canCreate =
     cwd.length > 0 &&
@@ -237,98 +183,17 @@ export default function NewSessionDialog({
         <div className="min-h-0 flex-1 overflow-auto">
           <section style={sectionStyle}>
             <div style={{ fontSize: 12, color: 'var(--muted)' }}>工作目录</div>
-            <div className="flex gap-1.5">
-              <input
-                aria-label="目录路径"
-                value={pathInput}
-                onChange={(event) => setPathInput(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    void navigate(pathInput.trim() || undefined, true);
-                  }
-                }}
-                placeholder="输入路径后按前往"
-                className="mono min-w-0 flex-1"
-                style={fieldStyle}
-              />
-              <button
-                type="button"
-                onClick={() => void navigate(pathInput.trim() || undefined, true)}
-                className="rounded px-2 py-1 text-[12px]"
-                style={{
-                  background: 'var(--accent-soft)',
-                  border: '1px solid var(--line-strong)',
-                  color: 'var(--accent)',
-                  cursor: 'pointer',
-                }}
-              >
-                前往
-              </button>
-              <button
-                type="button"
-                disabled={parent === null}
-                onClick={() => {
-                  if (parent !== null) {
-                    void navigate(parent, true);
-                  }
-                }}
-                className="mono rounded px-2 py-1 text-[12px]"
-                style={{
-                  background: 'transparent',
-                  border: '1px solid var(--line)',
-                  color: parent === null ? 'var(--faint)' : 'var(--muted)',
-                  cursor: parent === null ? 'default' : 'pointer',
-                }}
-              >
-                ..
-              </button>
-            </div>
-            <div className="mono truncate text-[11px]" style={{ color: 'var(--faint)' }}>
-              当前路径 {path.length > 0 ? path : '—'}
-              {cwd.length > 0 && cwd !== path ? `（工作目录 ${cwd}）` : ''}
-            </div>
-            {error !== null && (
-              <p role="alert" style={{ margin: 0, fontSize: 12, color: 'var(--err)' }}>
-                {error}
-              </p>
-            )}
             <div
-              className="min-h-0 overflow-auto"
-              style={{ maxHeight: 156, border: '1px solid var(--line)', borderRadius: 4 }}
+              className="mono truncate text-[12.5px]"
+              style={{
+                background: 'var(--raised)',
+                border: '1px solid var(--line)',
+                borderRadius: 4,
+                padding: '5px 8px',
+                color: cwd.length > 0 ? 'var(--text-dim)' : 'var(--faint)',
+              }}
             >
-              {dirEntries.length === 0 ? (
-                <p
-                  style={{
-                    margin: 0,
-                    padding: '8px 10px',
-                    fontSize: 12,
-                    color: 'var(--faint)',
-                  }}
-                >
-                  没有子目录。可在上方输入路径前往。
-                </p>
-              ) : (
-                dirEntries.map((entry, index) => (
-                  <button
-                    key={entry.path}
-                    type="button"
-                    onClick={() => void navigate(entry.path, true)}
-                    className="mono block w-full px-2.5 py-1 text-left text-[12px]"
-                    style={{
-                      background: 'transparent',
-                      border: 'none',
-                      borderBottom:
-                        index === dirEntries.length - 1
-                          ? 'none'
-                          : '1px solid var(--line)',
-                      color: 'var(--text-dim)',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {entry.name}
-                  </button>
-                ))
-              )}
+              {cwd.length > 0 ? cwd : '—'}
             </div>
           </section>
 

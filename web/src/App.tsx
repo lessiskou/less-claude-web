@@ -6,7 +6,7 @@ import {
   type QuestionRequest,
   type SessionSummary,
 } from '../../shared/types';
-import { fetchBootstrap, fetchDirs, fetchMessages, fetchSessionStats } from './api';
+import { fetchBootstrap, fetchMessages, fetchSessionStats } from './api';
 // 文件适配器按需经命名空间访问：只有选中会话、渲染文件面板后才会真正调用。
 import * as fileApi from './api';
 import { useAppStore, type AppStoreState } from './store';
@@ -87,7 +87,7 @@ export default function App() {
   const pendingPermissions = useAppStore((state) => state.pendingPermissions);
   const pendingQuestions = useAppStore((state) => state.pendingQuestions);
 
-  const [dialogOpen, setDialogOpen] = useState(false);
+  const [dialogCwd, setDialogCwd] = useState<string | null>(null);
   const [filesCollapsed, setFilesCollapsed] = useState(false);
   const [theme, setTheme] = useState<Theme>(() => loadTheme());
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -362,10 +362,10 @@ export default function App() {
     state.selectSession(input.sessionId);
     wsRef.current?.send({ type: 'create_session', ...input });
     loadSession(input.sessionId);
-    setDialogOpen(false);
+    setDialogCwd(null);
   };
 
-  const openDialog = (): void => setDialogOpen(true);
+  const openDialog = (cwd: string): void => setDialogCwd(cwd);
   const selected = selectedSessionId
     ? sessions.find((item) => item.sessionId === selectedSessionId)
     : undefined;
@@ -447,7 +447,7 @@ export default function App() {
         )}
 
         {selectedSessionId === null ? (
-          <EmptyState sessions={sessions} onSelect={handleSelect} onNewSession={openDialog} />
+          <EmptyState sessions={sessions} onSelect={handleSelect} />
         ) : (
           <>
             <MessageList
@@ -503,10 +503,10 @@ export default function App() {
       </aside>
 
       <NewSessionDialog
-        open={dialogOpen}
-        browseDirs={fetchDirs}
+        open={dialogCwd !== null}
+        cwd={dialogCwd ?? ''}
         onCreate={handleCreate}
-        onClose={() => setDialogOpen(false)}
+        onClose={() => setDialogCwd(null)}
       />
     </div>
   );

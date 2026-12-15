@@ -80,7 +80,7 @@ function makeProps() {
     theme: 'light' as const,
     claudeCodeVersion: '2.1.347' as string | null,
     onSelect: vi.fn(),
-    onNewSession: vi.fn(),
+    onNewSession: vi.fn<(cwd: string) => void>(),
     onRefreshSessions: vi.fn(),
     onFilterChange: vi.fn(),
     onScopeChange: vi.fn(),
@@ -278,16 +278,36 @@ describe('Sidebar', () => {
     expect(props.onRefreshSessions).toHaveBeenCalledTimes(1);
   });
 
-  it('新建会话与通知按钮调用对应回调', async () => {
+  it('通知按钮调用对应回调', async () => {
     const user = userEvent.setup();
     const props = makeProps();
     render(<Sidebar {...props} />);
 
-    await user.click(screen.getByRole('button', { name: '新建会话' }));
-    expect(props.onNewSession).toHaveBeenCalledTimes(1);
-
     await user.click(screen.getByRole('button', { name: '开启通知' }));
     expect(props.onEnableNotifications).toHaveBeenCalledTimes(1);
+  });
+
+  it('每个项目组的 + 按钮传入该组 cwd，且没有全局新建会话按钮', async () => {
+    const user = userEvent.setup();
+    const props = makeProps();
+    render(<Sidebar {...props} />);
+
+    expect(screen.queryByRole('button', { name: '新建会话' })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: '在 alpha 新建会话' }));
+    expect(props.onNewSession).toHaveBeenLastCalledWith('C:/repo/alpha');
+
+    await user.click(screen.getByRole('button', { name: '在 beta 新建会话' }));
+    expect(props.onNewSession).toHaveBeenLastCalledWith('C:/repo/beta');
+  });
+
+  it('没有 cwd 的项目组不显示新建按钮', () => {
+    const props = makeProps();
+    const orphan = session('o1', { title: '孤儿会话', cwd: undefined });
+    render(<Sidebar {...props} sessions={[orphan]} projects={[]} />);
+
+    expect(screen.getByRole('button', { name: '未指定目录' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /新建会话/ })).toBeNull();
   });
 
   it('主题切换按钮按当前主题显示标签并调用 onToggleTheme', async () => {

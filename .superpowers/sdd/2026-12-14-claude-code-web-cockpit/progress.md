@@ -134,6 +134,11 @@ Preflight verdict: no unresolved task/global conflict remains after the rulings 
 - Task 9 ⚠️ resolution: commit trailer verified on `49d9827` via `git log -1 --format=%B`.
 - Task 9 ⚠️ resolution: WS upgrade and static fallback have no automated tests here by plan (brief Step 1.4 leaves WS to Task 16; the real static build is Task 11/16). Manual WS and fake-dist smokes are recorded in the report; carry both checks to Task 16.
 - Task 9: complete (commits 31bfd6c..49d9827, review clean).
+- Task 10: dispatched to implementer `a23875942747af0ef` (general-purpose, sonnet); BASE `289cb57`; brief `task-10-brief.md`; report `task-10-report.md`. Waiting.
+- Task 10: implementer `a23875942747af0ef` TERMINATED by API 429 (5h quota, reset 14:01:52 +0800) at Step 7; no report, no commit. It left all six task files in the tree.
+- Task 10: Ruling: controller took over the dead implementer's work after a security scan (clean: no eval/network/child_process/env-secret reads in the four new files; app/context diffs are wiring-only) — the harness requires acting on unreviewed subagent work to be pre-checked. Cost if wrong: a malicious leftover would ship unreviewed; mitigated by the independent task review that follows.
+- Task 10: controller ran Step 7 gate: lint 0, typecheck 0, full suite 15 files/148 tests (was 13/120). Reproduced brief Step 2 RED (source files held aside → module-not-found, 2 files failed, log `task-10-red.log`) and Steps 4/6 GREEN (28/28, log `task-10-green.log`); original implementer RED never captured.
+- Task 10: committed by controller as `81a3a41` (`feat: 只读文件浏览服务与接口`, exact brief message + trailer); report `task-10-report.md` is controller-authored with provenance stated. Review package `review-289cb57..81a3a41.diff`; reviewer `aa2f1e1cc46ba3dbb` (sonnet) dispatched — note: subagent quota (volcengine 429) resets 14:01:52 +0800; a fast failure here means wait-and-retry the dispatch after reset. Waiting.
 
 ## Resume state (user request, 2026-12-15)
 

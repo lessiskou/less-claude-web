@@ -1,6 +1,7 @@
-import { render, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BootstrapPayload, ChatItem, HistoryPage } from '../../shared/types';
+import type { BootstrapPayload, ChatItem, HistoryPage, SessionSummary } from '../../shared/types';
 import { useAppStore } from './store';
 
 /** 捕获 WsClient 构造参数与 send 调用，供测试手动触发 onStatus('open')。 */
@@ -70,6 +71,19 @@ function deferred<T>() {
 
 function userItem(id: string): ChatItem {
   return { kind: 'user', id, text: `消息 ${id}` };
+}
+
+function webSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    sessionId: id,
+    title: `会话 ${id}`,
+    lastModified: 1_000,
+    source: 'web',
+    status: 'idle',
+    runtimeActive: false,
+    queuedCount: 0,
+    ...overrides,
+  };
 }
 
 function openSocket(): void {
@@ -180,5 +194,34 @@ describe('App WS open 处理', () => {
     });
     const ids = (useAppStore.getState().messages.s1 ?? []).map((item) => item.id);
     expect(ids).toEqual(['hist-1', 'live-1']);
+  });
+});
+
+describe('Composer 会话切换', () => {
+  it('切换会话后草稿清空，不会误发到新会话', async () => {
+    apiMocks.fetchMessages.mockResolvedValue({ items: [], offset: 0, total: 0, hasMore: false });
+    const payload = bootstrapPayload();
+    payload.sessions = [
+      webSession('s1', { title: '会话甲' }),
+      webSession('s2', { title: '会话乙', lastModified: 2_000 }),
+    ];
+    apiMocks.fetchBootstrap.mockResolvedValue(payload);
+    useAppStore.setState({ selectedSessionId: 's1' });
+
+    render(<App />);
+    openSocket();
+    await waitFor(() => expect(useAppStore.getState().sessions).toHaveLength(2));
+
+    const user = userEvent.setup();
+    const textarea = screen.getByLabelText('消息输入框') as HTMLTextAreaElement;
+    await user.type(textarea, '甲会话的草稿');
+    expect(textarea.value).toBe('甲会话的草稿');
+
+    // 侧栏点击会话乙：草稿必须消失（否则 Enter 会把草稿发进乙的会话上下文）。
+    await user.click(screen.getByText('会话乙'));
+
+    await waitFor(() => expect(useAppStore.getState().selectedSessionId).toBe('s2'));
+    const switched = screen.getByLabelText('消息输入框') as HTMLTextAreaElement;
+    expect(switched.value).toBe('');
   });
 });

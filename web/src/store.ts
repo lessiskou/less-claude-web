@@ -29,6 +29,8 @@ export interface AppStoreState {
   showArchived: boolean;
   messages: Record<string, ChatItem[]>;
   history: Record<string, HistoryEntry>;
+  /** 已加载历史页覆盖的条目 id（每会话）：用于把「更早已加载」与「直播尾部」分开合并。 */
+  loadedHistoryIds: Record<string, ReadonlySet<string>>;
   streaming: Record<string, { messageId: string; blocks: AssistantBlock[] } | null>;
   pendingPermissions: Record<string, PermissionRequest>;
   pendingQuestions: Record<string, QuestionRequest>;
@@ -138,6 +140,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   showArchived: false,
   messages: {},
   history: {},
+  loadedHistoryIds: {},
   streaming: {},
   pendingPermissions: {},
   pendingQuestions: {},
@@ -349,6 +352,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set((state) => ({
       messages: { ...state.messages, [sessionId]: page.items },
       history: { ...state.history, [sessionId]: historyEntry(page) },
+      // 全新窗口：更早的已加载记录一并作废。
+      loadedHistoryIds: {
+        ...state.loadedHistoryIds,
+        [sessionId]: new Set(page.items.map((item) => item.id)),
+      },
     }));
   },
 
@@ -357,9 +365,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const existing = state.messages[sessionId] ?? [];
       const existingIds = new Set(existing.map((item) => item.id));
       const fresh = page.items.filter((item) => !existingIds.has(item.id));
+      const loaded = new Set(state.loadedHistoryIds[sessionId] ?? []);
+      // 整页 id 记入已加载窗口：直播流里已出现的同 id 条目此后也按历史窗口归位。
+      for (const item of page.items) {
+        loaded.add(item.id);
+      }
       return {
         messages: { ...state.messages, [sessionId]: [...fresh, ...existing] },
         history: { ...state.history, [sessionId]: historyEntry(page) },
+        loadedHistoryIds: { ...state.loadedHistoryIds, [sessionId]: loaded },
       };
     });
   },
@@ -367,24 +381,48 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   mergeHistory: (sessionId, page) => {
     set((state) => {
       const existing = state.messages[sessionId] ?? [];
-      const seen = new Set<string>();
-      const historyItems: ChatItem[] = [];
+      // 最新页去重后作为基准窗口。
+      const pageItems: ChatItem[] = [];
+      const pageIds = new Set<string>();
       for (const item of page.items) {
-        if (!seen.has(item.id)) {
-          seen.add(item.id);
-          historyItems.push(item);
+        if (!pageIds.has(item.id)) {
+          pageIds.add(item.id);
+          pageItems.push(item);
         }
       }
-      const liveItems = existing.filter((item) => {
+      // 既有条目二分：已加载历史窗口里的旧条目排在最新页之前，
+      // 直播尾部保持在最新页之后——重选或重连不会把时间顺序搅乱。
+      const loaded = state.loadedHistoryIds[sessionId] ?? new Set<string>();
+      const olderLoaded: ChatItem[] = [];
+      const liveItems: ChatItem[] = [];
+      const seen = new Set(pageIds);
+      for (const item of existing) {
         if (seen.has(item.id)) {
-          return false;
+          continue;
         }
         seen.add(item.id);
-        return true;
-      });
+        if (loaded.has(item.id)) {
+          olderLoaded.push(item);
+        } else {
+          liveItems.push(item);
+        }
+      }
+      // 已加载过更早分页时保留其下界：加载更早按钮不因重选而重现。
+      const prevOffset = state.history[sessionId]?.offset;
+      const offset =
+        olderLoaded.length > 0 ? Math.min(page.offset, prevOffset ?? page.offset) : page.offset;
       return {
-        messages: { ...state.messages, [sessionId]: [...historyItems, ...liveItems] },
-        history: { ...state.history, [sessionId]: historyEntry(page) },
+        messages: { ...state.messages, [sessionId]: [...olderLoaded, ...pageItems, ...liveItems] },
+        history: {
+          ...state.history,
+          [sessionId]: { offset, total: page.total, hasMore: offset > 0, loading: false },
+        },
+        loadedHistoryIds: {
+          ...state.loadedHistoryIds,
+          [sessionId]: new Set([...loaded, ...pageIds]),
+        },
+        // 重连/重选拉历史完成即清空残留流式缓冲，避免陈旧流式气泡挂在旧消息上。
+        streaming: { ...state.streaming, [sessionId]: null },
       };
     });
   },

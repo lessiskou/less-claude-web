@@ -3,8 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import type { SDKSessionInfo, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, expect, it } from 'vitest';
-import { buildApp } from '../../server/app';
+import { afterEach, describe, expect, it } from 'vitest';
+import { buildApp, isAllowedUpgrade } from '../../server/app';
 import { loadConfig } from '../../server/config';
 import { createContext, type AppContext } from '../../server/context';
 import type { BootstrapPayload, HistoryPage } from '../../shared/types';
@@ -154,4 +154,29 @@ it('serves session history and maps missing or malformed requests', async () => 
   });
   expect(badOffset.statusCode).toBe(400);
   expect(badOffset.json()).toEqual({ error: 'bad_request' });
+});
+
+describe('WS upgrade Host/Origin 校验', () => {
+  it('放行回环 Host 搭配 dev/app Origin 或无 Origin 的升级', () => {
+    expect(isAllowedUpgrade({ host: '127.0.0.1:3000', origin: 'http://localhost:5173' })).toBe(true);
+    expect(isAllowedUpgrade({ host: 'localhost:5173', origin: 'http://127.0.0.1:5173' })).toBe(true);
+    expect(isAllowedUpgrade({ host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' })).toBe(true);
+    expect(isAllowedUpgrade({ host: 'localhost:3000', origin: 'http://localhost:3000' })).toBe(true);
+    // 无 Origin：非浏览器 CLI 客户端放行。
+    expect(isAllowedUpgrade({ host: '127.0.0.1:3000' })).toBe(true);
+    expect(isAllowedUpgrade({ host: 'localhost:3000' })).toBe(true);
+  });
+
+  it('拒绝外部 Origin、非回环 Host（DNS 重绑定）与缺失 Host', () => {
+    expect(
+      isAllowedUpgrade({ host: '127.0.0.1:3000', origin: 'http://evil.example.com' }),
+    ).toBe(false);
+    expect(
+      isAllowedUpgrade({ host: 'evil.example.com', origin: 'http://evil.example.com' }),
+    ).toBe(false);
+    expect(isAllowedUpgrade({ host: '127.0.0.1:3000', origin: 'null' })).toBe(false);
+    expect(isAllowedUpgrade({ host: '127.0.0.1:3000', origin: 'not a url' })).toBe(false);
+    expect(isAllowedUpgrade({ origin: 'http://127.0.0.1:3000' })).toBe(false);
+    expect(isAllowedUpgrade({})).toBe(false);
+  });
 });

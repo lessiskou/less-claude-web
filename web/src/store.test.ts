@@ -84,6 +84,7 @@ beforeEach(() => {
     showArchived: false,
     messages: {},
     history: {},
+    loadedHistoryIds: {},
     streaming: {},
     pendingPermissions: {},
     pendingQuestions: {},
@@ -341,5 +342,83 @@ describe('history 同步', () => {
 
     expect(state().messages['s1']?.map((item) => item.id)).toEqual(['h1', 'h2', 'h3', 'live1', 'live2']);
     expect(state().history['s1']).toEqual({ offset: 3, total: 4, hasMore: true, loading: false });
+  });
+
+  it('重选/重连再次 mergeHistory 时保持已加载更早分页的时间顺序，加载更早按钮不重现', () => {
+    // 最新页 [m2, m3]（offset 2），前插更早页 [m0, m1]，随后重选/重连重新拉到同一最新页。
+    state().setHistory('s1', {
+      items: [userItem('m2'), userItem('m3')],
+      offset: 2,
+      total: 4,
+      hasMore: true,
+    });
+    state().prependHistory('s1', {
+      items: [userItem('m0'), userItem('m1')],
+      offset: 0,
+      total: 4,
+      hasMore: false,
+    });
+
+    state().mergeHistory('s1', {
+      items: [userItem('m2'), userItem('m3')],
+      offset: 2,
+      total: 4,
+      hasMore: true,
+    });
+
+    expect(state().messages['s1']?.map((item) => item.id)).toEqual(['m0', 'm1', 'm2', 'm3']);
+    expect(state().history['s1']).toEqual({ offset: 0, total: 4, hasMore: false, loading: false });
+  });
+
+  it('重连 mergeHistory 把直播新消息保持在最新页之后', () => {
+    state().setHistory('s1', {
+      items: [userItem('m2'), userItem('m3')],
+      offset: 2,
+      total: 5,
+      hasMore: true,
+    });
+    state().prependHistory('s1', {
+      items: [userItem('m0'), userItem('m1')],
+      offset: 0,
+      total: 5,
+      hasMore: false,
+    });
+    state().applyEvent({ type: 'user_message', sessionId: 's1', item: userItem('m4') });
+
+    state().mergeHistory('s1', {
+      items: [userItem('m2'), userItem('m3')],
+      offset: 2,
+      total: 5,
+      hasMore: true,
+    });
+
+    expect(state().messages['s1']?.map((item) => item.id)).toEqual([
+      'm0',
+      'm1',
+      'm2',
+      'm3',
+      'm4',
+    ]);
+  });
+
+  it('mergeHistory 清空该会话残留的流式缓冲（重连后不显示陈旧流式气泡）', () => {
+    state().applyEvent({
+      type: 'stream_delta',
+      sessionId: 's1',
+      messageId: 'm1',
+      blockIndex: 0,
+      blockType: 'text',
+      text: '半截',
+    });
+    expect(state().streaming['s1']).not.toBeNull();
+
+    state().mergeHistory('s1', {
+      items: [userItem('m0')],
+      offset: 0,
+      total: 1,
+      hasMore: false,
+    });
+
+    expect(state().streaming['s1']).toBeNull();
   });
 });

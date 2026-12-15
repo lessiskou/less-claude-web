@@ -459,6 +459,105 @@ describe('RuntimeManager', () => {
     expect(h.manager.listRuntimeSessions()).toHaveLength(0);
   });
 
+  it('sweeps an errored runtime after the idle timeout but not before', async () => {
+    const h = await createHarness();
+    await h.manager.createSession({
+      sessionId: 'sweep-err',
+      cwd: 'C:/project',
+      prompt: 'hi',
+      clientMessageId: 'c-1',
+    });
+    const query = await waitForQuery(h.sdk, 0, 1);
+    query.pushMessage(errorResultMessage('sweep-err', 'res-err'));
+    await settleUntil(() => h.manager.getInfo('sweep-err')?.status === 'error');
+    const activityAt = h.manager.getInfo('sweep-err')!.lastActivityAt;
+
+    await h.manager.sweep(activityAt + 14 * 60_000);
+    expect(h.manager.getInfo('sweep-err')).not.toBeNull();
+
+    await h.manager.sweep(activityAt + 15 * 60_000);
+    await settleUntil(() => h.manager.getInfo('sweep-err') === null);
+    expect(h.manager.listRuntimeSessions()).toHaveLength(0);
+    expect(h.sdk.inputs[0]!.options.abortController.signal.aborted).toBe(true);
+    expect(sessionStates(h.events, 'sweep-err').at(-1)).toMatchObject({
+      status: 'idle',
+      runtimeActive: false,
+    });
+  });
+
+  it('releases an errored runtime with the no-client release', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    const h = await createHarness();
+
+    await h.manager.createSession({
+      sessionId: 'nc-err',
+      cwd: 'C:/project',
+      prompt: 'hi',
+      clientMessageId: 'c-1',
+    });
+    const query = await waitForQuery(h.sdk, 0, 1);
+    query.pushMessage(errorResultMessage('nc-err', 'res-err'));
+    await settleUntil(() => h.manager.getInfo('nc-err')?.status === 'error');
+
+    h.manager.setClientCount(0);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(h.manager.getInfo('nc-err')).not.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(1);
+    await settleUntil(() => h.manager.getInfo('nc-err') === null);
+    expect(h.manager.listRuntimeSessions()).toHaveLength(0);
+    expect(h.sdk.inputs[0]!.options.abortController.signal.aborted).toBe(true);
+  });
+
+  it('evicts an errored runtime when enforcing the warm cap', async () => {
+    let clock = 1000;
+    const h = await createHarness({ now: () => clock });
+
+    clock += 1000;
+    await h.manager.createSession({
+      sessionId: 'cap-err',
+      cwd: 'C:/p0',
+      prompt: 'p0',
+      clientMessageId: 'c-0',
+    });
+    const errQuery = await waitForQuery(h.sdk, 0, 1);
+    errQuery.pushMessage(errorResultMessage('cap-err', 'res-err'));
+    await settleUntil(() => h.manager.getInfo('cap-err')?.status === 'error');
+
+    for (let i = 0; i < 5; i += 1) {
+      clock += 1000;
+      await h.manager.createSession({
+        sessionId: `cap-idle-${i}`,
+        cwd: `C:/p${i + 1}`,
+        prompt: `p${i + 1}`,
+        clientMessageId: `c-${i + 1}`,
+      });
+      const handle = await waitForQuery(h.sdk, i + 1, 1);
+      clock += 1000;
+      handle.pushMessage(resultMessage(`cap-idle-${i}`, `res-${i}`));
+      await settleUntil(() => h.manager.getInfo(`cap-idle-${i}`)?.status === 'idle');
+    }
+    expect(h.manager.listRuntimeSessions()).toHaveLength(6);
+
+    clock += 1000;
+    await h.manager.createSession({
+      sessionId: 'cap-new',
+      cwd: 'C:/p6',
+      prompt: 'p6',
+      clientMessageId: 'c-6',
+    });
+    await waitForQuery(h.sdk, 6, 1);
+
+    const ids = h.manager.listRuntimeSessions().map((session) => session.sessionId);
+    expect(ids).not.toContain('cap-err');
+    expect(ids).toContain('cap-idle-0');
+    expect(ids).toContain('cap-new');
+    expect(ids).toHaveLength(6);
+    expect(h.sdk.inputs[0]!.options.abortController.signal.aborted).toBe(true);
+    expect(h.sdk.inputs[1]!.options.abortController.signal.aborted).toBe(false);
+  });
+
   it('releases idle runtimes 30s after client count drops to zero while running ones survive', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));

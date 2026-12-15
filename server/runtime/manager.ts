@@ -1,4 +1,4 @@
-import type { PermissionMode, ServerEvent, SessionStatus } from '../../shared/types';
+import type { ManagedStatus, PermissionMode, ServerEvent, SessionStatus } from '../../shared/types';
 import {
   IDLE_RELEASE_MS,
   NO_CLIENT_RELEASE_MS,
@@ -17,7 +17,6 @@ import {
 } from './runtime';
 
 export interface RuntimeInfo extends RuntimeSessionLite {
-  runtimeActive: boolean;
   model?: string;
   lastReleasedAt?: number;
 }
@@ -107,10 +106,7 @@ export class RuntimeManager {
   getInfo(sessionId: string): RuntimeInfo | null {
     const entry = this.runtimes.get(sessionId);
     if (entry === undefined) return null;
-    return {
-      ...this.buildLite(sessionId, entry),
-      runtimeActive: entry.runtime.runtimeActive,
-    };
+    return this.buildLite(sessionId, entry);
   }
 
   listRuntimeSessions(): RuntimeSessionLite[] {
@@ -303,14 +299,22 @@ export class RuntimeManager {
     this.noClientTimer = timer;
   }
 
+  /**
+   * 可释放的状态：idle 与 error（回合已结束，运行时不再持有活动回合）。
+   * running / waiting_permission 有活动回合，绝不主动释放。
+   */
+  private isReleasableStatus(status: ManagedStatus): boolean {
+    return status === 'idle' || status === 'error';
+  }
+
   async releaseAllIdle(): Promise<void> {
-    const candidates = [...this.runtimes.entries()].filter(
-      ([, entry]) => entry.runtime.status === 'idle',
+    const candidates = [...this.runtimes.entries()].filter(([, entry]) =>
+      this.isReleasableStatus(entry.runtime.status),
     );
     for (const [sessionId, entry] of candidates) {
       await this.withLock(sessionId, async () => {
         const current = this.runtimes.get(sessionId);
-        if (current !== entry || current.runtime.status !== 'idle') return;
+        if (current !== entry || !this.isReleasableStatus(current.runtime.status)) return;
         await this.releaseRuntime(sessionId);
       });
     }
@@ -319,14 +323,14 @@ export class RuntimeManager {
   async sweep(now: number): Promise<void> {
     const candidates = [...this.runtimes.entries()].filter(
       ([, entry]) =>
-        entry.runtime.status === 'idle' &&
+        this.isReleasableStatus(entry.runtime.status) &&
         now - entry.runtime.lastActivityAt >= this.idleReleaseMs,
     );
     for (const [sessionId, entry] of candidates) {
       await this.withLock(sessionId, async () => {
         const current = this.runtimes.get(sessionId);
         if (current !== entry) return;
-        if (current.runtime.status !== 'idle') return;
+        if (!this.isReleasableStatus(current.runtime.status)) return;
         if (now - current.runtime.lastActivityAt < this.idleReleaseMs) return;
         await this.releaseRuntime(sessionId);
       });
@@ -406,6 +410,8 @@ export class RuntimeManager {
       sessionId,
       cwd: runtime.cwd,
       status: runtime.status,
+      // 出错但查询已结束的运行时报告 runtimeActive:false，与会话头/交接 UI 的判定一致。
+      runtimeActive: runtime.runtimeActive,
       permissionMode: runtime.permissionMode,
       queuedCount: runtime.queuedCount,
       lastActivityAt: runtime.lastActivityAt,
@@ -492,7 +498,10 @@ export class RuntimeManager {
       let victimId: string | null = null;
       let victimActivity = Number.POSITIVE_INFINITY;
       for (const [sessionId, entry] of this.runtimes) {
-        if (entry.runtime.status !== 'idle') continue;
+        // 只跳过有活动回合的状态；出错（回合已结束）的运行时同样可被淘汰。
+        if (entry.runtime.status === 'running' || entry.runtime.status === 'waiting_permission') {
+          continue;
+        }
         const activity = entry.runtime.lastActivityAt;
         if (victimId === null || activity < victimActivity) {
           victimId = sessionId;
@@ -503,7 +512,13 @@ export class RuntimeManager {
       const targetId = victimId;
       await this.withLock(targetId, async () => {
         const current = this.runtimes.get(targetId);
-        if (current === undefined || current.runtime.status !== 'idle') return;
+        if (
+          current === undefined ||
+          current.runtime.status === 'running' ||
+          current.runtime.status === 'waiting_permission'
+        ) {
+          return;
+        }
         await this.releaseRuntime(targetId);
       });
     }

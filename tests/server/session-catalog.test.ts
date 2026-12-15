@@ -97,6 +97,7 @@ function seedCatalog(): SeededCatalog {
         sessionId: 'web2',
         cwd: 'C:/proj/a',
         status: 'running',
+        runtimeActive: true,
         model: 'sonnet',
         permissionMode: 'default',
         queuedCount: 1,
@@ -222,6 +223,7 @@ describe('SessionCatalog', () => {
         sessionId: 'ext1',
         cwd: 'C:/proj/a',
         status: 'waiting_permission',
+        runtimeActive: true,
         model: 'opus',
         permissionMode: 'plan',
         queuedCount: 3,
@@ -323,6 +325,7 @@ describe('SessionCatalog', () => {
           sessionId: 'r1',
           cwd: 'C:/PROJ/B',
           status: 'idle',
+          runtimeActive: true,
           permissionMode: 'default',
           queuedCount: 0,
           lastActivityAt: 10,
@@ -331,6 +334,7 @@ describe('SessionCatalog', () => {
           sessionId: 'r2',
           cwd: 'C:/proj/c',
           status: 'idle',
+          runtimeActive: true,
           permissionMode: 'default',
           queuedCount: 0,
           lastActivityAt: 9,
@@ -383,6 +387,7 @@ describe('SessionCatalog', () => {
         sessionId: 'web3',
         cwd: 'C:/proj/c',
         status: 'idle',
+        runtimeActive: true,
         model: 'opus',
         permissionMode: 'acceptEdits',
         queuedCount: 0,
@@ -447,6 +452,7 @@ describe('SessionCatalog', () => {
           sessionId: 'hint-only',
           cwd: 'C:/proj/a',
           status: 'running',
+          runtimeActive: true,
           permissionMode: 'default',
           queuedCount: 0,
           lastActivityAt: 25,
@@ -460,5 +466,46 @@ describe('SessionCatalog', () => {
     expect(catalog.findSession('prompt-only')?.title).toBe('First prompt title');
     expect(catalog.findSession('hint-only')?.title).toBe('Hint title');
     expect(catalog.findSession('untitled')?.title).toBe('(无标题)');
+  });
+
+  it('reports runtimeActive:false for errored inactive runtimes in overlay and runtime-only summaries', async () => {
+    const { catalog, runtimeRef } = seedCatalog();
+    await catalog.refresh();
+
+    runtimeRef.list = [
+      {
+        sessionId: 'ext1',
+        cwd: 'C:/proj/a',
+        status: 'error',
+        runtimeActive: false,
+        permissionMode: 'default',
+        queuedCount: 0,
+        lastActivityAt: 45,
+      },
+      {
+        sessionId: 'err-only',
+        cwd: 'C:/proj/z',
+        status: 'error',
+        runtimeActive: false,
+        permissionMode: 'default',
+        queuedCount: 0,
+        lastActivityAt: 45,
+      },
+    ];
+
+    const sessions = catalog.getSessions({ scope: 'default', includeArchived: false });
+    // ext1 已有 SDK 目录条目（overlay 路径）；err-only 仅有运行时（runtime-only 路径）。
+    expect(sessions.find((session) => session.sessionId === 'ext1')).toMatchObject({
+      status: 'error',
+      runtimeActive: false,
+    });
+    expect(sessions.find((session) => session.sessionId === 'err-only')).toMatchObject({
+      status: 'error',
+      runtimeActive: false,
+    });
+    expect(catalog.findSession('err-only')).toMatchObject({
+      status: 'error',
+      runtimeActive: false,
+    });
   });
 });

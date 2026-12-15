@@ -15,6 +15,8 @@ export interface RuntimeSessionLite {
   sessionId: string;
   cwd: string;
   status: ManagedStatus;
+  /** 运行时是否持有活动查询；出错但查询已结束的运行时为 false。 */
+  runtimeActive: boolean;
   model?: string;
   permissionMode: PermissionMode;
   queuedCount: number;
@@ -255,7 +257,9 @@ export class SessionCatalog {
       lastModified: info.lastModified,
       source: this.sourceOf(entry, isWeb),
       status,
-      runtimeActive: runtime !== undefined,
+      // 与 RuntimeManager 的判定一致：出错且查询已结束的运行时不算活跃，
+      // 否则 UI 会放开 bypass/交接操作而被管理器拒绝。
+      runtimeActive: runtime !== undefined ? runtime.runtimeActive : false,
       queuedCount: runtime !== undefined ? runtime.queuedCount : 0,
     };
 
@@ -303,7 +307,7 @@ export class SessionCatalog {
       source: isWeb ? 'web' : 'external',
       status: runtime.status,
       permissionMode: runtime.permissionMode,
-      runtimeActive: true,
+      runtimeActive: runtime.runtimeActive,
       queuedCount: runtime.queuedCount,
     };
 

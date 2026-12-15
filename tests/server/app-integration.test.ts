@@ -1,9 +1,11 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import http from 'node:http';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
 import type { SDKMessage, SDKSessionInfo, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
 import { buildApp } from '../../server/app';
 import { loadConfig } from '../../server/config';
@@ -818,5 +820,121 @@ describe('app integration', () => {
       id: 'u-249',
       text: 'message 249',
     });
+  });
+});
+
+interface UpgradeProbeResult {
+  opened: boolean;
+  bootstrapReceived: boolean;
+}
+
+/** 真实 WS 握手探针：记录是否完成升级以及是否收到自动 bootstrap。 */
+function probeUpgrade(
+  url: string,
+  headers: Record<string, string> | undefined,
+  timeoutMs = 4000,
+): Promise<UpgradeProbeResult> {
+  return new Promise((resolve) => {
+    let opened = false;
+    let bootstrapReceived = false;
+    let settled = false;
+    const ws = new WebSocket(url, headers === undefined ? undefined : { headers });
+    const timer = setTimeout(() => finish(), timeoutMs);
+    function finish(): void {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      ws.removeAllListeners();
+      ws.terminate();
+      resolve({ opened, bootstrapReceived });
+    }
+    ws.on('open', () => {
+      opened = true;
+    });
+    ws.on('message', (data) => {
+      if (String(data).includes('"type":"bootstrap"')) {
+        bootstrapReceived = true;
+        finish();
+      }
+    });
+    ws.on('error', () => finish());
+    ws.on('close', () => finish());
+  });
+}
+
+/** 手工构造的 HTTP/1.1 升级请求（可指定 Host 头）；返回服务端是否完成 101 升级。 */
+function rawUpgradeAccepted(port: number, hostHeader: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => finish(false), 4000);
+    function finish(value: boolean): void {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    }
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      path: '/ws',
+      headers: {
+        Host: hostHeader,
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
+      },
+    });
+    req.on('upgrade', (_res, socket) => {
+      finish(true);
+      socket.destroy();
+    });
+    req.on('response', (res) => {
+      finish(false);
+      res.destroy();
+    });
+    req.on('error', () => finish(false));
+    req.end();
+  });
+}
+
+async function listenPort(harness: IntegrationHarness): Promise<number> {
+  await harness.app.listen({ port: 0, host: '127.0.0.1' });
+  const address = harness.app.server.address();
+  if (address === null || typeof address === 'string') {
+    throw new Error('监听地址未就绪');
+  }
+  return address.port;
+}
+
+describe('WS upgrade Host/Origin 校验（真实套接字）', () => {
+  it('放行回环 Origin（dev/app）与无 Origin 的客户端并下发 bootstrap，拒绝外部 Origin', async () => {
+    const h = await createHarness();
+    const url = `ws://127.0.0.1:${await listenPort(h)}/ws`;
+
+    const devOrigin = await probeUpgrade(url, { origin: 'http://localhost:5173' });
+    expect(devOrigin).toEqual({ opened: true, bootstrapReceived: true });
+
+    const appOrigin = await probeUpgrade(url, { origin: 'http://127.0.0.1:3000' });
+    expect(appOrigin).toEqual({ opened: true, bootstrapReceived: true });
+
+    const noOrigin = await probeUpgrade(url, undefined);
+    expect(noOrigin).toEqual({ opened: true, bootstrapReceived: true });
+
+    const evilOrigin = await probeUpgrade(url, { origin: 'http://evil.example.com' });
+    expect(evilOrigin).toEqual({ opened: false, bootstrapReceived: false });
+  });
+
+  it('拒绝非回环 Host 的升级请求（DNS 重绑定），回环 Host 正常完成升级', async () => {
+    const h = await createHarness();
+    const port = await listenPort(h);
+
+    expect(await rawUpgradeAccepted(port, 'evil.example.com')).toBe(false);
+    expect(await rawUpgradeAccepted(port, '127.0.0.1')).toBe(true);
+    expect(await rawUpgradeAccepted(port, 'localhost:3000')).toBe(true);
   });
 });

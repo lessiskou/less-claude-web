@@ -420,7 +420,9 @@ export default function App() {
         )}
 
         <footer className="pane-foot">
+          {/* key 随会话切换重挂载：草稿、警告弹层与暂存文本不会跨会话残留，防止误发。 */}
           <Composer
+            key={selectedSessionId ?? 'none'}
             session={selected ?? null}
             disabled={connection !== 'open'}
             queuedCount={selected?.queuedCount ?? 0}

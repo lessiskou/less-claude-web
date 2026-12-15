@@ -117,8 +117,14 @@ function registerWsUpgrade(app: FastifyInstance, context: AppContext): void {
     });
   });
 
-  app.addHook('onClose', async () => {
+  // preClose runs before Fastify closes the HTTP server. Upgraded WebSocket
+  // sockets are not idle HTTP connections, so an open browser would otherwise
+  // keep app.close() waiting forever. Terminate them so shutdown can finish.
+  app.addHook('preClose', async () => {
     wss.close();
+    for (const client of wss.clients) {
+      client.terminate();
+    }
   });
 }
 
@@ -136,8 +142,12 @@ function registerStaticBuild(app: FastifyInstance, context: AppContext): void {
   });
 }
 
-export function buildApp(context: AppContext): FastifyInstance {
-  const app = Fastify({ logger: context.config.dev });
+export interface BuildAppOptions {
+  logger?: boolean;
+}
+
+export function buildApp(context: AppContext, opts: BuildAppOptions = {}): FastifyInstance {
+  const app = Fastify({ logger: opts.logger ?? context.config.dev });
 
   registerSessionRoutes(app, context);
   registerWsUpgrade(app, context);

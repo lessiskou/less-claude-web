@@ -67,7 +67,7 @@ async function createHarness(): Promise<Harness> {
   const context = await createContext({ config, sdk });
   await context.state.addWebSession(KNOWN_SESSION_ID);
   await context.catalog.refresh();
-  const app = buildApp(context);
+  const app = buildApp(context, { logger: false });
   apps.push(app);
   contexts.push(context);
   return { app, context };

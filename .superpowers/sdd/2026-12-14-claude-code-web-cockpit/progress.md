@@ -124,6 +124,16 @@ Preflight verdict: no unresolved task/global conflict remains after the rulings 
 - Task 9: dispatched to implementer `adc8de5f5bb88d181` (general-purpose, sonnet); BASE `31bfd6c`; brief `task-9-brief.md`; report `task-9-report.md`. Waiting.
 - Task 9: implementer `adc8de5f5bb88d181` was stopped by the user mid-task. No task report and no final task commit; uncommitted work was saved as WIP commit `f441dad` (`wip: Task 9 应用装配进行中（用户暂停）`), 5 files: server/context.ts, server/routes/session-routes.ts, server/app.ts, server/index.ts, tests/server/app.test.ts.
 - Task 9 WIP state at `f441dad`: `npm run typecheck` exit 0; `npm test -- tests/server/app.test.ts` 3/3 pass (log `task-9-wip-test.log`). NOT done: manual real-server boot (Step 6), full `npm test`/lint, report, task review. Test output has Fastify JSON logger noise (app tests use `dev:true` while logger follows `config.dev`) — must be fixed or explicitly ruled on resume so test output is pristine.
+- Task 9: original implementer `adc8de5f5bb88d181` cannot be resumed; user approved a fresh implementer. Task 9 re-dispatched to `a10a6c021038c21d7` (general-purpose, sonnet) to take ownership of WIP `f441dad`, finish manual boot/full suite/report/commit, and fix the logger-noise issue. Waiting.
+- Task 9: fresh implementer `a10a6c021038c21d7` DONE, commit `49d9827` (finishing changes; full review range `31bfd6c..49d9827` includes WIP `f441dad`); report `task-9-report.md` (lint+typecheck pass, 120/120 full, app 3/3 pristine; manual boot, SIGINT/SIGTERM with open WS, WS smoke, static fallback smoke). Review package `review-31bfd6c..49d9827-task9.diff`; reviewer `a896232c47a492beb` (sonnet) dispatched. Waiting.
+- Task 9: Ruling: review package is code-scoped (`31bfd6c..49d9827`, paths `server/` `tests/`); workspace save commit `dd557ec` is excluded because it only carries `.superpowers/` artifacts. Cost if wrong: none — all Task 9 code is in the range.
+- Task 9: reviewer `a896232c47a492beb` (sonnet) returned Spec ✅ / Approved; no Critical/Important.
+- Task 9: minor (deferred): app.ts duplicates `BAD_REQUEST_MESSAGE` and the hub's WS error shape; export/reuse a helper to prevent drift.
+- Task 9: minor (deferred): app.ts silently swallows an `addClient` rejection; latent hub-record/client-count leak if it ever occurs.
+- Task 9: minor (deferred): app tests miss absent-query defaults, `includeArchived=1`/`scope=all`, and `limit=0` rejection coverage.
+- Task 9 ⚠️ resolution: commit trailer verified on `49d9827` via `git log -1 --format=%B`.
+- Task 9 ⚠️ resolution: WS upgrade and static fallback have no automated tests here by plan (brief Step 1.4 leaves WS to Task 16; the real static build is Task 11/16). Manual WS and fake-dist smokes are recorded in the report; carry both checks to Task 16.
+- Task 9: complete (commits 31bfd6c..49d9827, review clean).
 
 ## Resume state (user request, 2026-12-15)
 

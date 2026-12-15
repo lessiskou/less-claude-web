@@ -84,6 +84,7 @@ export default function App() {
   const pendingQuestions = useAppStore((state) => state.pendingQuestions);
 
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [filesCollapsed, setFilesCollapsed] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [notificationPermission, setNotificationPermission] = useState<
     NotificationPermission | null
@@ -340,7 +341,13 @@ export default function App() {
       : pendingQuestionList.filter((request) => request.sessionId === selectedSessionId);
 
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      // 文件面板折叠时把右栏网格轨道收到窄条宽度，归还空间给会话区。
+      style={
+        filesCollapsed ? { gridTemplateColumns: '260px minmax(0, 1fr) 44px' } : undefined
+      }
+    >
       {/* 左栏：项目 / 会话 */}
       <Sidebar
         sessions={sessions}
@@ -427,14 +434,18 @@ export default function App() {
         </footer>
       </main>
 
-      {/* 右栏：文件树 + 预览 */}
-      <aside className="pane pane-files">
+      {/* 右栏：文件树 + 预览（可折叠为窄条） */}
+      <aside
+        className="pane pane-files"
+        style={filesCollapsed ? { width: 44, minWidth: 0 } : undefined}
+      >
         <FilePanel
           key={selectedSessionId ?? 'none'}
           cwd={selected?.cwd ?? null}
           loadTree={(root, path, showHidden) => fileApi.fetchTree(root, path, showHidden)}
           loadFile={(root, path) => fileApi.fetchFile(root, path)}
           rawUrl={(root, path) => fileApi.rawFileUrl(root, path)}
+          onCollapsedChange={setFilesCollapsed}
         />
       </aside>
 

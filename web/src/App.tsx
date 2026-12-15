@@ -7,10 +7,13 @@ import {
   type SessionSummary,
 } from '../../shared/types';
 import { fetchBootstrap, fetchDirs, fetchMessages } from './api';
+// 文件适配器按需经命名空间访问：只有选中会话、渲染文件面板后才会真正调用。
+import * as fileApi from './api';
 import { useAppStore, type AppStoreState } from './store';
 import { WsClient } from './ws';
 import Composer from './components/Composer';
 import EmptyState from './components/EmptyState';
+import FilePanel from './components/FilePanel';
 import MessageList from './components/MessageList';
 import NewSessionDialog, { type CreateSessionInput } from './components/NewSessionDialog';
 import PendingRequests from './components/PendingRequests';
@@ -426,21 +429,13 @@ export default function App() {
 
       {/* 右栏：文件树 + 预览 */}
       <aside className="pane pane-files">
-        <header className="pane-head">文件树</header>
-        <div className="pane-body flex flex-col gap-3" style={{ fontSize: 13 }}>
-          <div className="flex flex-col gap-2">
-            <div className="placeholder-line" style={{ width: '60%' }} />
-            <div className="placeholder-line" style={{ width: '80%' }} />
-            <div className="placeholder-line" style={{ width: '45%' }} />
-          </div>
-          <p style={{ color: 'var(--faint)' }}>选择会话后浏览项目文件（只读）。</p>
-        </div>
-        <div className="pane-head" style={{ borderTop: '1px solid var(--line)', borderBottom: 'none' }}>
-          预览
-        </div>
-        <div className="pane-body" style={{ color: 'var(--faint)', fontSize: 13 }}>
-          文件内容将显示在这里。
-        </div>
+        <FilePanel
+          key={selectedSessionId ?? 'none'}
+          cwd={selected?.cwd ?? null}
+          loadTree={(root, path, showHidden) => fileApi.fetchTree(root, path, showHidden)}
+          loadFile={(root, path) => fileApi.fetchFile(root, path)}
+          rawUrl={(root, path) => fileApi.rawFileUrl(root, path)}
+        />
       </aside>
 
       <NewSessionDialog

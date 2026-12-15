@@ -238,6 +238,8 @@ Preflight verdict: no unresolved task/global conflict remains after the rulings 
 - Task 16: minor (deferred): `npm test -- tests/<file>` exits 1 due to chained configs (`package.json:16`) — ergonomics issue; focused command is `npx vitest run --config vitest.config.ts <file>`.
 - Task 16: complete (commits 77d04c1..ce82f07, review clean).
 - FINAL: all 16 tasks complete. Proceeding to final whole-branch review per final-review.md. Plan closing section `## Self-Review Notes` (plan lines 1805-1808) read — author notes only, no checks named. MERGE_BASE `a69a01828f0faec9b3c33a13f9bace19425b347e51ada8453c448c2c3e4e25b5`; branch 39 commits pre-ledger-commit. Manual 13-item checklist remains a human step (non-interactive env).
+- FINAL: controller ran automated merge gate on c72be4e: `npm run lint && npm run typecheck && npm test && npm run build` → GATE EXIT=0 (lint clean, typecheck clean, server 16 files/157 tests, web 16 files/145 tests, build ✓ built; only pre-existing Shiki chunk warning). Manual 13-item checklist NOT executed (non-interactive env, no proxy/browser) — human step.
+- FINAL review: script package `review-a69a018..c72be4e.diff` (40 commits, 2.3 MB incl .superpowers workspace artifacts + docs + package-lock); controller built filtered code-only package `review-final-code-only.diff` (84 files, +20456 lines, 712 KB, excludes .superpowers/docs/package-lock) as primary. Dispatched to `aca5a48517c1335bf` (opus — most capable available) with code-reviewer.md template + ledger deferred-minors/rulings triage requirement. Waiting.
 
 ## Resume state (user request, 2026-12-15)
 

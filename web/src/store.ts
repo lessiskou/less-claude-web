@@ -10,6 +10,8 @@ import type {
   ServerEvent,
   SessionStats,
   SessionSummary,
+  SlashCommandInfo,
+  SystemNoteItem,
 } from '../../shared/types';
 import type { WsStatus } from './ws';
 
@@ -32,6 +34,7 @@ export interface AppStoreState {
   messages: Record<string, ChatItem[]>;
   history: Record<string, HistoryEntry>;
   stats: Record<string, SessionStats>;
+  commands: Record<string, SlashCommandInfo[]>;
   /** 已加载历史页覆盖的条目 id（每会话）：用于把「更早已加载」与「直播尾部」分开合并。 */
   loadedHistoryIds: Record<string, ReadonlySet<string>>;
   streaming: Record<string, { messageId: string; blocks: AssistantBlock[] } | null>;
@@ -129,6 +132,18 @@ function deltaBlock(
 
 let errorSeq = 0;
 
+function zeroStats(): SessionStats {
+  return {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    totalInputTokens: 0,
+    cacheHitRate: 0,
+    toolCalls: 0,
+  };
+}
+
 function nextErrorId(): string {
   errorSeq += 1;
   return `system-error-${Date.now()}-${errorSeq}`;
@@ -146,6 +161,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   messages: {},
   history: {},
   stats: {},
+  commands: {},
   loadedHistoryIds: {},
   streaming: {},
   pendingPermissions: {},
@@ -333,6 +349,44 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       case 'sessions_updated': {
         // 保留 selectedSessionId：仅替换列表。
         set({ sessions: event.sessions, projects: event.projects });
+        return;
+      }
+
+      case 'commands_updated': {
+        set({
+          commands: { ...state.commands, [event.sessionId]: event.commands },
+        });
+        return;
+      }
+
+      case 'system_note': {
+        set({
+          messages: {
+            ...state.messages,
+            [event.sessionId]: appendItem(state.messages[event.sessionId], event.item),
+          },
+        });
+        return;
+      }
+
+      case 'conversation_reset': {
+        const note: SystemNoteItem = {
+          kind: 'system',
+          id: `conversation-reset:${event.newConversationId}`,
+          text: '会话已清空',
+          level: 'info',
+        };
+        const history = { ...state.history };
+        delete history[event.sessionId];
+        const loadedHistoryIds = { ...state.loadedHistoryIds };
+        delete loadedHistoryIds[event.sessionId];
+        set({
+          messages: { ...state.messages, [event.sessionId]: [note] },
+          streaming: { ...state.streaming, [event.sessionId]: null },
+          history,
+          loadedHistoryIds,
+          stats: { ...state.stats, [event.sessionId]: zeroStats() },
+        });
         return;
       }
 

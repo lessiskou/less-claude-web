@@ -7,6 +7,8 @@ import type {
   QuestionRequest,
   SessionStats,
   SessionSummary,
+  SlashCommandInfo,
+  SystemNoteItem,
   TurnResultItem,
   UserItem,
 } from '../../shared/types';
@@ -113,6 +115,7 @@ beforeEach(() => {
     pendingQuestions: {},
     externalConfirmed: {},
     claudeCodeVersion: null,
+    commands: {},
   });
 });
 
@@ -472,5 +475,85 @@ describe('history 同步', () => {
   it('setStats 更新会话统计', () => {
     state().setStats('s1', SAMPLE_STATS);
     expect(state().stats['s1']).toEqual(SAMPLE_STATS);
+  });
+});
+
+describe('applyEvent: commands_updated', () => {
+  it('按会话保存并在新事件到达时整体替换命令列表', () => {
+    const first: SlashCommandInfo[] = [
+      { name: 'help', description: '显示帮助' },
+      { name: 'clear', description: '清空对话' },
+    ];
+    state().applyEvent({ type: 'commands_updated', sessionId: 's1', commands: first });
+    expect(state().commands['s1']).toEqual(first);
+
+    const replacement: SlashCommandInfo[] = [
+      { name: 'model', description: '切换模型', argumentHint: '[name]' },
+    ];
+    state().applyEvent({ type: 'commands_updated', sessionId: 's1', commands: replacement });
+    expect(state().commands['s1']).toEqual(replacement);
+  });
+});
+
+describe('applyEvent: system_note', () => {
+  it('按稳定 id 追加并去重系统提示', () => {
+    const note: SystemNoteItem = {
+      kind: 'system',
+      id: 'note-1',
+      text: '本地命令输出',
+      level: 'info',
+    };
+    state().applyEvent({ type: 'system_note', sessionId: 's1', item: note });
+    state().applyEvent({ type: 'system_note', sessionId: 's1', item: note });
+    expect(state().messages['s1']).toEqual([note]);
+
+    const second: SystemNoteItem = {
+      kind: 'system',
+      id: 'note-2',
+      text: '上下文已压缩',
+      level: 'warning',
+    };
+    state().applyEvent({ type: 'system_note', sessionId: 's1', item: second });
+    expect(state().messages['s1']?.map((item) => item.id)).toEqual(['note-1', 'note-2']);
+  });
+});
+
+describe('applyEvent: conversation_reset', () => {
+  it('清空消息、流式缓冲、历史窗口与统计并保留选中会话', () => {
+    useAppStore.setState({
+      sessions: [session('s1'), session('s2')],
+      selectedSessionId: 's1',
+      messages: {
+        s1: [userItem('old-1'), userItem('old-2')],
+        s2: [userItem('other')],
+      },
+      streaming: { s1: { messageId: 'm1', blocks: [{ type: 'text', text: '半截' }] } },
+      history: { s1: { offset: 0, total: 2, hasMore: false, loading: false } },
+      loadedHistoryIds: { s1: new Set(['old-1', 'old-2']) },
+      stats: { s1: SAMPLE_STATS },
+    });
+
+    state().applyEvent({
+      type: 'conversation_reset',
+      sessionId: 's1',
+      newConversationId: 'conv-new',
+    });
+
+    const s = state();
+    expect(s.selectedSessionId).toBe('s1');
+    expect(s.messages['s1']).toEqual([
+      {
+        kind: 'system',
+        id: 'conversation-reset:conv-new',
+        text: '会话已清空',
+        level: 'info',
+      },
+    ]);
+    expect(s.streaming['s1']).toBeNull();
+    expect(s.history['s1']).toBeUndefined();
+    expect(s.loadedHistoryIds['s1']).toBeUndefined();
+    expect(s.stats['s1']).toEqual(ZERO_STATS);
+    // 其他会话不受影响。
+    expect(s.messages['s2']).toEqual([userItem('other')]);
   });
 });

@@ -411,3 +411,36 @@ describe('按项目新建会话', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
+
+describe('命令补全兜底', () => {
+  it('服务端命令列表未到达时输入 / 展示内置兜底命令', async () => {
+    apiMocks.fetchMessages.mockResolvedValue({
+      items: [],
+      offset: 0,
+      total: 0,
+      hasMore: false,
+      stats: ZERO_STATS,
+    });
+    apiMocks.fetchTree.mockResolvedValue({
+      root: 'C:/repo',
+      path: 'C:/repo',
+      entries: [],
+    });
+    const payload = bootstrapPayload();
+    const target = webSession('s1', { cwd: 'C:/repo' });
+    payload.sessions = [target];
+    payload.projects = [{ key: 'p1', name: 'repo', cwd: 'C:/repo', sessions: [target] }];
+    apiMocks.fetchBootstrap.mockResolvedValue(payload);
+    useAppStore.setState({ selectedSessionId: 's1' });
+
+    render(<App />);
+    openSocket();
+    await waitFor(() => expect(useAppStore.getState().sessions).toHaveLength(1));
+
+    const user = userEvent.setup();
+    const textarea = screen.getByLabelText('消息输入框');
+    await user.type(textarea, '/');
+
+    expect(await screen.findByRole('option', { name: /\/help/ })).toBeTruthy();
+  });
+});

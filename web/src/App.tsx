@@ -9,6 +9,7 @@ import {
 import { fetchBootstrap, fetchMessages, fetchSessionStats } from './api';
 // 文件适配器按需经命名空间访问：只有选中会话、渲染文件面板后才会真正调用。
 import * as fileApi from './api';
+import { FALLBACK_COMMANDS } from './commands';
 import { useAppStore, type AppStoreState } from './store';
 import { WsClient } from './ws';
 import Composer from './components/Composer';
@@ -82,6 +83,7 @@ export default function App() {
   const streaming = useAppStore((state) => state.streaming);
   const history = useAppStore((state) => state.history);
   const stats = useAppStore((state) => state.stats);
+  const commands = useAppStore((state) => state.commands);
   const externalConfirmed = useAppStore((state) => state.externalConfirmed);
   const connection = useAppStore((state) => state.connection);
   const pendingPermissions = useAppStore((state) => state.pendingPermissions);
@@ -479,6 +481,13 @@ export default function App() {
             externalConfirmed={
               selected !== undefined && externalConfirmed[selected.sessionId] === true
             }
+            commands={
+              selectedSessionId !== null
+                ? commands[selectedSessionId] ?? FALLBACK_COMMANDS
+                : FALLBACK_COMMANDS
+            }
+            mentionRoot={selected?.cwd ?? null}
+            loadTree={(root, path, showHidden) => fileApi.fetchTree(root, path, showHidden)}
             onSend={handleSend}
             onInterrupt={handleInterrupt}
             onExternalConfirm={handleExternalConfirm}

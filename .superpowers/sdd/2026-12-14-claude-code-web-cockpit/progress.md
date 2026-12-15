@@ -148,6 +148,18 @@ Preflight verdict: no unresolved task/global conflict remains after the rulings 
 - Task 10: minor (deferred): report arithmetic nit — actual counts 21+7 (total 28 correct), report said 20+8.
 - Task 10 ⚠️ resolution: controller-attested gate/RED/GREEN logs were run by the controller and committed (`task-10-*.log`); reviewer counted 28 `it(` blocks consistent with the total.
 - Task 10: complete (commits 289cb57..81a3a41, review clean).
+- Task 11: dispatched to implementer `ab0e604b77a3f4266` (general-purpose, sonnet); BASE `7f0c876`; brief `task-11-brief.md` (249 lines); report `task-11-report.md`. Dispatch requires loading the frontend-design skill before UI files, no dependency changes, `git add package.json web` only. Waiting.
+- Task 11: implementer `ab0e604b77a3f4266` DONE_WITH_CONCERNS, commit `0d99336` (16 files, +1608/−2, `git add package.json web` only); report `task-11-report.md`. Full `npm test` 15+3 files / 178 tests green; build+lint+typecheck exit 0; RED→GREEN evidenced for format and store/ws.
+- Task 11: Ruling: the brief's literal `include: ['web/src/**/*.test.ts(x)']` is defective — picomatch treats `(x)` as a literal group, so it matches only `.test.tsx` and never `.test.ts` (implementer observed `No test files found`). Adopt `include: ['web/src/**/*.test.{ts,tsx}']` as committed; it satisfies the plan's stated intent (all `web/src` tests run, path filters resolve from repo root). Do not restore the literal. Cost if wrong: none — both extensions are covered and the root `test` script runs the config.
+- Task 11: concern triage: (no api.ts tests — brief requested none → deferred minor below); (store ambiguity resolutions are interpretations for the reviewer to verify, not doubts); (App.tsx placeholder is per Step 1). Proceeding to review.
+- Task 11: minor (deferred): `api.ts` `ApiError` status mapping and `rawFileUrl` encoding have no tests (brief didn't request any); worth follow-up coverage.
+- Task 11: review package `review-7f0c876..0d99336.diff` (52 KB); reviewer `a094a19f5ab081444` (sonnet) dispatched with the include-glob ruling carried as sanctioned. Waiting.
+- Task 11: reviewer `a094a19f5ab081444` (sonnet) returned Spec ✅ / Approved; no Critical/Important; three named outside-diff risks checked clean (deps present, query flags match server parsers, WS_PATH/SystemNoteItem exist in shared).
+- Task 11: minor (deferred): `prependHistory` dedupes page items against the existing list but not within the page itself (mergeHistory does).
+- Task 11: minor (deferred): `deltaBlock` silently discards accumulated text if the same blockIndex arrives with a different blockType (server expected to keep kind stable per index; guard or comment would document).
+- Task 11: minor (deferred): malformed known-type frame (e.g. `result` without `item`) can throw before any `set()`; unknown types are ignored but payload shape isn't guarded.
+- Task 11 ⚠️ resolution: gate/RED-GREEN claims are the implementer's test evidence (report table, consistent totals 148+30); frontend-design invocation claimed with consistent non-templated output — reviewer concurred the design pass looks deliberate.
+- Task 11: complete (commits 7f0c876..0d99336, review clean).
 
 ## Resume state (user request, 2026-12-15)
 

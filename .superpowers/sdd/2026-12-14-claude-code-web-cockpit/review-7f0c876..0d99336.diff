@@ -1,0 +1,1757 @@
+# Review package: 7f0c876..0d99336
+
+## Commits
+commit 0d99336730bc1a1b35c6ed1e60a2b3b84e9a25b3cc3a33362b86d307834e97c5
+Author: lessiskou <109149281+lessiskou@users.noreply.github.com>
+Date:   Tue Dec 15 11:48:26 2026 +0800
+
+    feat: Web 前端脚手架与全局状态
+    
+    Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+## Files changed
+ package.json           |   8 +-
+ web/index.html         |  12 ++
+ web/src/App.tsx        | 106 +++++++++++++
+ web/src/api.ts         | 104 +++++++++++++
+ web/src/format.test.ts |  56 +++++++
+ web/src/format.ts      |  51 +++++++
+ web/src/main.tsx       |  15 ++
+ web/src/store.test.ts  | 345 ++++++++++++++++++++++++++++++++++++++++++
+ web/src/store.ts       | 397 +++++++++++++++++++++++++++++++++++++++++++++++++
+ web/src/styles.css     | 143 ++++++++++++++++++
+ web/src/test-setup.ts  |   6 +
+ web/src/ws.test.ts     | 180 ++++++++++++++++++++++
+ web/src/ws.ts          | 137 +++++++++++++++++
+ web/tsconfig.json      |   9 ++
+ web/vite.config.ts     |  26 ++++
+ web/vitest.config.ts   |  15 ++
+ 16 files changed, 1608 insertions(+), 2 deletions(-)
+
+## Diff
+diff --git a/package.json b/package.json
+index d34fbb3..c2d37e2 100644
+--- a/package.json
++++ b/package.json
+@@ -1,23 +1,27 @@
+ {
+   "name": "less-claude-web",
+   "version": "0.1.0",
+   "private": true,
+   "type": "module",
+   "engines": {
+     "node": ">=22.12.0"
+   },
+   "scripts": {
++    "dev": "concurrently -k -n server,web -c blue,green \"npm:dev:server\" \"npm:dev:web\"",
+     "dev:server": "tsx watch server/index.ts --dev",
++    "dev:web": "vite --config web/vite.config.ts",
+     "start": "tsx server/index.ts",
+-    "test": "vitest run --config vitest.config.ts",
+-    "typecheck": "tsc --noEmit -p tsconfig.json",
++    "build": "npm run typecheck && vite build --config web/vite.config.ts",
++    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",
++    "test": "vitest run --config vitest.config.ts && vitest run --config web/vitest.config.ts",
++    "test:web": "vitest run --config web/vitest.config.ts",
+     "lint": "eslint .",
+     "smoke": "tsx scripts/smoke-sdk.ts"
+   },
+   "dependencies": {
+     "@anthropic-ai/claude-agent-sdk": "0.3.346",
+     "@anthropic-ai/sdk": "1.20.0",
+     "@modelcontextprotocol/sdk": "1.32.2",
+     "@fastify/static": "8.3.0",
+     "fastify": "5.12.9",
+     "lucide-react": "1.91.0",
+diff --git a/web/index.html b/web/index.html
+new file mode 100644
+index 0000000..9cdd63c
+--- /dev/null
++++ b/web/index.html
+@@ -0,0 +1,12 @@
++<!doctype html>
++<html lang="zh-CN">
++  <head>
++    <meta charset="UTF-8" />
++    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
++    <title>Claude Code 驾驶舱</title>
++  </head>
++  <body>
++    <div id="root"></div>
++    <script type="module" src="/src/main.tsx"></script>
++  </body>
++</html>
+diff --git a/web/src/App.tsx b/web/src/App.tsx
+new file mode 100644
+index 0000000..5b816b6
+--- /dev/null
++++ b/web/src/App.tsx
+@@ -0,0 +1,106 @@
++/**
++ * 三栏布局骨架占位（Task 11）。
++ * 真实会话列表 / 消息流 / 文件面板由 Task 12–15 的组件接入 store 后替换。
++ */
++export default function App() {
++  return (
++    <div className="app-shell">
++      {/* 左栏：项目 / 会话 */}
++      <aside className="pane pane-side">
++        <header className="pane-head">
++          <span className="font-medium">会话</span>
++          <span className="ml-auto text-[12px]" style={{ color: 'var(--muted)' }}>
++            0 运行中
++          </span>
++        </header>
++        <div className="flex gap-2" style={{ padding: '10px 12px', borderBottom: '1px solid var(--line)' }}>
++          <input
++            type="search"
++            placeholder="搜索会话…"
++            aria-label="搜索会话"
++            className="w-full rounded px-2 py-1 text-[13px]"
++            style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--line)' }}
++          />
++          <button
++            type="button"
++            className="rounded px-2 py-1 text-[13px] whitespace-nowrap"
++            style={{ background: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--line-strong)' }}
++          >
++            + 新建
++          </button>
++        </div>
++        <div className="pane-body" style={{ color: 'var(--muted)', fontSize: 13 }}>
++          <div className="mb-2 flex items-center gap-2">
++            <span className="status-dot is-idle" />
++            <span>选择一个项目</span>
++          </div>
++          <p style={{ color: 'var(--faint)' }}>暂无会话。点击「+ 新建」创建第一个会话。</p>
++        </div>
++      </aside>
++
++      {/* 中栏：会话头 + 消息流 + 输入区 */}
++      <main className="pane">
++        <header className="pane-head">
++          <span className="status-dot is-idle" />
++          <span className="font-medium">未选择会话</span>
++          <span className="mono text-[12px]" style={{ color: 'var(--faint)' }}>
++            路径 · 模型 · 权限模式
++          </span>
++        </header>
++        <div
++          className="pane-body flex flex-col items-center justify-center gap-2 text-center"
++          style={{ color: 'var(--muted)' }}
++        >
++          <p>从左侧选择一个会话，或新建一个会话。</p>
++          <p className="text-[13px]" style={{ color: 'var(--faint)' }}>
++            消息流（用户 / 助手 / 工具卡 / 权限卡）将在这里显示。
++          </p>
++        </div>
++        <footer className="pane-foot flex items-end gap-2">
++          <textarea
++            rows={2}
++            placeholder="输入消息，Enter 发送，Shift+Enter 换行"
++            aria-label="消息输入框"
++            className="w-full resize-none rounded px-2 py-1 text-[13px]"
++            style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--line)' }}
++          />
++          <button
++            type="button"
++            disabled
++            className="rounded px-3 py-1 text-[13px]"
++            style={{ background: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--line-strong)' }}
++          >
++            发送
++          </button>
++          <button
++            type="button"
++            disabled
++            className="rounded px-3 py-1 text-[13px]"
++            style={{ background: 'transparent', color: 'var(--muted)', border: '1px solid var(--line)' }}
++          >
++            打断
++          </button>
++        </footer>
++      </main>
++
++      {/* 右栏：文件树 + 预览 */}
++      <aside className="pane pane-files">
++        <header className="pane-head">文件树</header>
++        <div className="pane-body flex flex-col gap-3" style={{ fontSize: 13 }}>
++          <div className="flex flex-col gap-2">
++            <div className="placeholder-line" style={{ width: '60%' }} />
++            <div className="placeholder-line" style={{ width: '80%' }} />
++            <div className="placeholder-line" style={{ width: '45%' }} />
++          </div>
++          <p style={{ color: 'var(--faint)' }}>选择会话后浏览项目文件（只读）。</p>
++        </div>
++        <div className="pane-head" style={{ borderTop: '1px solid var(--line)', borderBottom: 'none' }}>
++          预览
++        </div>
++        <div className="pane-body" style={{ color: 'var(--faint)', fontSize: 13 }}>
++          文件内容将显示在这里。
++        </div>
++      </aside>
++    </div>
++  );
++}
+diff --git a/web/src/api.ts b/web/src/api.ts
+new file mode 100644
+index 0000000..a586dff
+--- /dev/null
++++ b/web/src/api.ts
+@@ -0,0 +1,104 @@
++import type {
++  BootstrapPayload,
++  DirsResponse,
++  FilePreviewResponse,
++  HistoryPage,
++  TreeResponse,
++} from '../../shared/types';
++
++/** REST 请求失败：携带 HTTP 状态码与可读的中文错误信息。 */
++export class ApiError extends Error {
++  readonly status: number;
++
++  constructor(status: number, message: string) {
++    super(message);
++    this.name = 'ApiError';
++    this.status = status;
++  }
++}
++
++const ERROR_TEXT: Record<string, string> = {
++  bad_request: '请求参数无效。',
++  unknown_session: '会话不存在或尚未加载。',
++  not_found: '资源不存在。',
++  fs_error: '文件读取失败。',
++};
++
++async function requestJson<T>(url: string): Promise<T> {
++  let response: Response;
++  try {
++    response = await fetch(url);
++  } catch {
++    throw new ApiError(0, '无法连接本地服务，请确认服务已启动。');
++  }
++
++  if (!response.ok) {
++    let detail = '';
++    try {
++      const body = (await response.json()) as { error?: unknown; message?: unknown };
++      if (typeof body.error === 'string') {
++        detail = ERROR_TEXT[body.error] ?? body.error;
++      } else if (typeof body.message === 'string') {
++        detail = body.message;
++      }
++    } catch {
++      // 响应体不是 JSON：忽略，使用通用文案。
++    }
++    const suffix = detail.length > 0 ? `：${detail}` : '';
++    throw new ApiError(response.status, `请求失败（${response.status}）${suffix}`);
++  }
++
++  return (await response.json()) as T;
++}
++
++function flag(value: boolean): string {
++  return value ? '1' : '0';
++}
++
++export async function fetchBootstrap(
++  scope: 'default' | 'all',
++  includeArchived: boolean,
++): Promise<BootstrapPayload> {
++  return requestJson<BootstrapPayload>(
++    `/api/bootstrap?scope=${encodeURIComponent(scope)}&includeArchived=${flag(includeArchived)}`,
++  );
++}
++
++export async function fetchMessages(
++  sessionId: string,
++  opts?: { limit?: number; offset?: number },
++): Promise<HistoryPage> {
++  const params = new URLSearchParams();
++  if (opts?.limit !== undefined) {
++    params.set('limit', String(opts.limit));
++  }
++  if (opts?.offset !== undefined) {
++    params.set('offset', String(opts.offset));
++  }
++  const query = params.toString();
++  return requestJson<HistoryPage>(
++    `/api/sessions/${encodeURIComponent(sessionId)}/messages${query.length > 0 ? `?${query}` : ''}`,
++  );
++}
++
++export async function fetchTree(root: string, path: string, showHidden: boolean): Promise<TreeResponse> {
++  return requestJson<TreeResponse>(
++    `/api/fs/tree?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}&showHidden=${flag(showHidden)}`,
++  );
++}
++
++export async function fetchFile(root: string, path: string): Promise<FilePreviewResponse> {
++  return requestJson<FilePreviewResponse>(
++    `/api/fs/file?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`,
++  );
++}
++
++export async function fetchDirs(path?: string): Promise<DirsResponse> {
++  const query = path === undefined ? '' : `?path=${encodeURIComponent(path)}`;
++  return requestJson<DirsResponse>(`/api/fs/dirs${query}`);
++}
++
++/** 文件原始内容（图片等）直连 URL，参数经 URL 编码。 */
++export function rawFileUrl(root: string, path: string): string {
++  return `/api/fs/file?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}&raw=1`;
++}
+diff --git a/web/src/format.test.ts b/web/src/format.test.ts
+new file mode 100644
+index 0000000..f7f9aad
+--- /dev/null
++++ b/web/src/format.test.ts
+@@ -0,0 +1,56 @@
++import { describe, expect, it } from 'vitest';
++import { formatBytes, formatCost, formatDuration, relativeTime } from './format';
++
++const now = 1_000_000;
++
++describe('relativeTime', () => {
++  it('一分钟内显示「刚刚」', () => {
++    expect(relativeTime(now - 59_000, now)).toBe('刚刚');
++  });
++
++  it('显示分钟前', () => {
++    expect(relativeTime(now - 5 * 60_000, now)).toBe('5 分钟前');
++  });
++
++  it('显示小时前', () => {
++    expect(relativeTime(now - 3 * 3_600_000, now)).toBe('3 小时前');
++  });
++
++  it('显示天前', () => {
++    expect(relativeTime(now - 2 * 86_400_000, now)).toBe('2 天前');
++  });
++
++  it('未来时间视为刚刚', () => {
++    expect(relativeTime(now + 5_000, now)).toBe('刚刚');
++  });
++});
++
++describe('formatBytes', () => {
++  it('1 MB 显示为 1.0 MB', () => {
++    expect(formatBytes(1_048_576)).toBe('1.0 MB');
++  });
++
++  it('字节显示为整数', () => {
++    expect(formatBytes(0)).toBe('0 B');
++    expect(formatBytes(512)).toBe('512 B');
++  });
++
++  it('KB 显示一位小数', () => {
++    expect(formatBytes(2_048)).toBe('2.0 KB');
++  });
++});
++
++describe('formatCost', () => {
++  it('固定四位小数', () => {
++    expect(formatCost(0.01234)).toBe('$0.0123');
++    expect(formatCost(0)).toBe('$0.0000');
++  });
++});
++
++describe('formatDuration', () => {
++  it('秒保留一位小数', () => {
++    expect(formatDuration(12_345)).toBe('12.3s');
++    expect(formatDuration(500)).toBe('0.5s');
++    expect(formatDuration(0)).toBe('0.0s');
++  });
++});
+diff --git a/web/src/format.ts b/web/src/format.ts
+new file mode 100644
+index 0000000..70e07b1
+--- /dev/null
++++ b/web/src/format.ts
+@@ -0,0 +1,51 @@
++/** 时间 / 体积 / 费用 / 时长的本地化格式化工具（中文输出）。 */
++
++/** 相对时间：刚刚 / X 分钟前 / X 小时前 / X 天前。 */
++export function relativeTime(timestampMs: number, now: number = Date.now()): string {
++  const diff = now - timestampMs;
++  if (!Number.isFinite(diff) || diff < 60_000) {
++    return '刚刚';
++  }
++  if (diff < 3_600_000) {
++    return `${Math.floor(diff / 60_000)} 分钟前`;
++  }
++  if (diff < 86_400_000) {
++    return `${Math.floor(diff / 3_600_000)} 小时前`;
++  }
++  return `${Math.floor(diff / 86_400_000)} 天前`;
++}
++
++const BYTE_UNITS = ['KB', 'MB', 'GB', 'TB'] as const;
++
++/** 字节体积：B 为整数，KB 起保留一位小数。 */
++export function formatBytes(bytes: number): string {
++  if (!Number.isFinite(bytes) || bytes <= 0) {
++    return '0 B';
++  }
++  if (bytes < 1024) {
++    return `${Math.round(bytes)} B`;
++  }
++  let value = bytes / 1024;
++  let unitIndex = 0;
++  while (value >= 1024 && unitIndex < BYTE_UNITS.length - 1) {
++    value /= 1024;
++    unitIndex += 1;
++  }
++  return `${value.toFixed(1)} ${BYTE_UNITS[unitIndex]}`;
++}
++
++/** 费用（美元）：固定四位小数。 */
++export function formatCost(usd: number): string {
++  if (!Number.isFinite(usd) || usd <= 0) {
++    return '$0.0000';
++  }
++  return `$${usd.toFixed(4)}`;
++}
++
++/** 时长：秒保留一位小数。 */
++export function formatDuration(ms: number): string {
++  if (!Number.isFinite(ms) || ms <= 0) {
++    return '0.0s';
++  }
++  return `${(ms / 1000).toFixed(1)}s`;
++}
+diff --git a/web/src/main.tsx b/web/src/main.tsx
+new file mode 100644
+index 0000000..29e305d
+--- /dev/null
++++ b/web/src/main.tsx
+@@ -0,0 +1,15 @@
++import { StrictMode } from 'react';
++import { createRoot } from 'react-dom/client';
++import App from './App';
++import './styles.css';
++
++const container = document.getElementById('root');
++if (container === null) {
++  throw new Error('缺少 #root 挂载点。');
++}
++
++createRoot(container).render(
++  <StrictMode>
++    <App />
++  </StrictMode>,
++);
+diff --git a/web/src/store.test.ts b/web/src/store.test.ts
+new file mode 100644
+index 0000000..5e0603c
+--- /dev/null
++++ b/web/src/store.test.ts
+@@ -0,0 +1,345 @@
++import { beforeEach, describe, expect, it } from 'vitest';
++import type {
++  AssistantItem,
++  BootstrapPayload,
++  HistoryPage,
++  PermissionRequest,
++  QuestionRequest,
++  SessionSummary,
++  TurnResultItem,
++  UserItem,
++} from '../../shared/types';
++import { useAppStore } from './store';
++
++function session(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
++  return {
++    sessionId: id,
++    title: `会话 ${id}`,
++    lastModified: 1_000,
++    source: 'web',
++    status: 'idle',
++    runtimeActive: false,
++    queuedCount: 0,
++    ...overrides,
++  };
++}
++
++function permission(requestId: string, sessionId: string): PermissionRequest {
++  return {
++    requestId,
++    sessionId,
++    toolUseId: `tool-${requestId}`,
++    toolName: 'Bash',
++    canAllowForSession: true,
++    detail: { kind: 'bash', command: 'npm test' },
++    createdAt: 1_000,
++  };
++}
++
++function question(requestId: string, sessionId: string): QuestionRequest {
++  return {
++    requestId,
++    sessionId,
++    toolUseId: `tool-${requestId}`,
++    questions: [
++      {
++        question: '选择一个选项',
++        header: '选择',
++        options: [{ label: 'A', description: '选项 A' }],
++        multiSelect: false,
++      },
++    ],
++    createdAt: 2_000,
++  };
++}
++
++function bootstrapPayload(): BootstrapPayload {
++  return {
++    sessions: [session('s1'), session('s2', { status: 'running', runtimeActive: true })],
++    projects: [{ key: 'p1', name: '项目一', sessions: [session('s1')] }],
++    allowedRoots: ['C:/repo'],
++    defaultModel: 'sonnet',
++    defaultPermissionMode: 'default',
++    pendingPermissions: [permission('r1', 's1')],
++    pendingQuestions: [question('q1', 's1')],
++  };
++}
++
++function userItem(id: string): UserItem {
++  return { kind: 'user', id, text: `消息 ${id}` };
++}
++
++function state() {
++  return useAppStore.getState();
++}
++
++beforeEach(() => {
++  useAppStore.setState({
++    connection: 'closed',
++    sessions: [],
++    projects: [],
++    selectedSessionId: null,
++    filter: { query: '', kind: 'all' },
++    showInternal: false,
++    showArchived: false,
++    messages: {},
++    history: {},
++    streaming: {},
++    pendingPermissions: {},
++    pendingQuestions: {},
++    externalConfirmed: {},
++  });
++});
++
++describe('applyEvent: bootstrap', () => {
++  it('填充会话、项目与待审批映射，连接状态不变', () => {
++    state().setConnection('open');
++    state().applyEvent({ type: 'bootstrap', payload: bootstrapPayload() });
++
++    const s = state();
++    expect(s.sessions.map((item) => item.sessionId)).toEqual(['s1', 's2']);
++    expect(s.projects).toHaveLength(1);
++    expect(Object.keys(s.pendingPermissions)).toEqual(['r1']);
++    expect(Object.keys(s.pendingQuestions)).toEqual(['q1']);
++    expect(s.connection).toBe('open');
++  });
++});
++
++describe('applyEvent: user_message', () => {
++  it('相同 id 重复投递只追加一次', () => {
++    const item = userItem('u1');
++    state().applyEvent({ type: 'user_message', sessionId: 's1', item });
++    state().applyEvent({ type: 'user_message', sessionId: 's1', item });
++
++    expect(state().messages['s1']).toHaveLength(1);
++    expect(state().messages['s1']?.[0]).toEqual(item);
++  });
++});
++
++describe('applyEvent: stream_delta', () => {
++  it('构建缓冲；同消息同块追加；不同 messageId 重置', () => {
++    state().applyEvent({
++      type: 'stream_delta',
++      sessionId: 's1',
++      messageId: 'm1',
++      blockIndex: 0,
++      blockType: 'text',
++      text: '你',
++    });
++    state().applyEvent({
++      type: 'stream_delta',
++      sessionId: 's1',
++      messageId: 'm1',
++      blockIndex: 0,
++      blockType: 'text',
++      text: '好',
++    });
++    expect(state().streaming['s1']).toEqual({
++      messageId: 'm1',
++      blocks: [{ type: 'text', text: '你好' }],
++    });
++
++    // 不同 kind 追加为新块
++    state().applyEvent({
++      type: 'stream_delta',
++      sessionId: 's1',
++      messageId: 'm1',
++      blockIndex: 1,
++      blockType: 'thinking',
++      text: '思考',
++    });
++    expect(state().streaming['s1']?.blocks).toEqual([
++      { type: 'text', text: '你好' },
++      { type: 'thinking', text: '思考' },
++    ]);
++
++    // messageId 变化 → 重置缓冲
++    state().applyEvent({
++      type: 'stream_delta',
++      sessionId: 's1',
++      messageId: 'm2',
++      blockIndex: 0,
++      blockType: 'text',
++      text: '新消息',
++    });
++    expect(state().streaming['s1']).toEqual({
++      messageId: 'm2',
++      blocks: [{ type: 'text', text: '新消息' }],
++    });
++  });
++});
++
++describe('applyEvent: assistant_message', () => {
++  it('清空流式缓冲并追加一条助手消息', () => {
++    state().applyEvent({
++      type: 'stream_delta',
++      sessionId: 's1',
++      messageId: 'm1',
++      blockIndex: 0,
++      blockType: 'text',
++      text: '流式…',
++    });
++    const item: AssistantItem = {
++      kind: 'assistant',
++      id: 'a1',
++      blocks: [{ type: 'text', text: '完成' }],
++    };
++    state().applyEvent({ type: 'assistant_message', sessionId: 's1', item });
++
++    expect(state().streaming['s1']).toBeNull();
++    expect(state().messages['s1']).toHaveLength(1);
++    expect(state().messages['s1']?.[0]).toEqual(item);
++
++    // 重复 id 不再追加，但缓冲保持清空
++    state().applyEvent({ type: 'assistant_message', sessionId: 's1', item });
++    expect(state().messages['s1']).toHaveLength(1);
++    expect(state().streaming['s1']).toBeNull();
++  });
++});
++
++describe('applyEvent: permission_request / permission_resolved', () => {
++  it('请求加入待审批映射，解决后移除', () => {
++    const request = permission('r1', 's1');
++    state().applyEvent({ type: 'permission_request', sessionId: 's1', request });
++    expect(state().pendingPermissions['r1']).toEqual(request);
++
++    state().applyEvent({ type: 'permission_resolved', sessionId: 's1', requestId: 'r1', outcome: 'allow' });
++    expect(state().pendingPermissions['r1']).toBeUndefined();
++  });
++});
++
++describe('applyEvent: result', () => {
++  it('success → idle，error → error，均追加 turn_result', () => {
++    useAppStore.setState({ sessions: [session('s1', { status: 'running' })], projects: [] });
++
++    const success: TurnResultItem = {
++      kind: 'turn_result',
++      id: 'res-1',
++      subtype: 'success',
++      durationMs: 1_000,
++      costUsd: 0.01,
++      numTurns: 2,
++    };
++    state().applyEvent({ type: 'result', sessionId: 's1', item: success });
++    expect(state().sessions[0]?.status).toBe('idle');
++    expect(state().messages['s1']).toEqual([success]);
++
++    const failure: TurnResultItem = {
++      kind: 'turn_result',
++      id: 'res-2',
++      subtype: 'error_max_turns',
++      durationMs: 2_000,
++      costUsd: 0.02,
++      numTurns: 5,
++    };
++    state().applyEvent({ type: 'result', sessionId: 's1', item: failure });
++    expect(state().sessions[0]?.status).toBe('error');
++    expect(state().messages['s1']).toHaveLength(2);
++    expect(state().messages['s1']?.[1]).toEqual(failure);
++    expect(state().streaming['s1']).toBeNull();
++  });
++
++  it('interrupted → idle', () => {
++    useAppStore.setState({ sessions: [session('s1', { status: 'running' })], projects: [] });
++    const interrupted: TurnResultItem = {
++      kind: 'turn_result',
++      id: 'res-3',
++      subtype: 'interrupted',
++      durationMs: 500,
++      costUsd: 0,
++      numTurns: 1,
++    };
++    state().applyEvent({ type: 'result', sessionId: 's1', item: interrupted });
++    expect(state().sessions[0]?.status).toBe('idle');
++  });
++});
++
++describe('applyEvent: sessions_updated / session_state', () => {
++  it('sessions_updated 替换列表并保留选中 id', () => {
++    useAppStore.setState({
++      sessions: [session('old')],
++      projects: [{ key: 'old', name: '旧项目', sessions: [session('old')] }],
++      selectedSessionId: 'keep-me',
++    });
++
++    state().applyEvent({
++      type: 'sessions_updated',
++      sessions: [session('new1'), session('new2')],
++      projects: [{ key: 'new', name: '新项目', sessions: [session('new1')] }],
++    });
++
++    expect(state().sessions.map((item) => item.sessionId)).toEqual(['new1', 'new2']);
++    expect(state().projects[0]?.key).toBe('new');
++    expect(state().selectedSessionId).toBe('keep-me');
++  });
++
++  it('未知会话的 session_state 被忽略，已知会话合并更新', () => {
++    useAppStore.setState({
++      sessions: [session('s1', { status: 'idle', model: 'sonnet' })],
++      projects: [],
++    });
++    const before = state().sessions;
++
++    state().applyEvent({
++      type: 'session_state',
++      sessionId: 'ghost',
++      status: 'running',
++      runtimeActive: true,
++      queuedCount: 1,
++    });
++    expect(state().sessions).toBe(before);
++
++    state().applyEvent({
++      type: 'session_state',
++      sessionId: 's1',
++      status: 'waiting_permission',
++      runtimeActive: true,
++      queuedCount: 3,
++    });
++    expect(state().sessions[0]).toMatchObject({
++      sessionId: 's1',
++      status: 'waiting_permission',
++      runtimeActive: true,
++      queuedCount: 3,
++      model: 'sonnet',
++    });
++  });
++});
++
++describe('history 同步', () => {
++  it('prependHistory 前插更早的分页并更新 offset/hasMore', () => {
++    const first: HistoryPage = { items: [userItem('h1'), userItem('h2')], offset: 2, total: 6, hasMore: true };
++    state().setHistory('s1', first);
++    expect(state().history['s1']).toEqual({ offset: 2, total: 6, hasMore: true, loading: false });
++
++    const older: HistoryPage = { items: [userItem('h0a'), userItem('h0b')], offset: 0, total: 6, hasMore: false };
++    state().prependHistory('s1', older);
++
++    expect(state().messages['s1']?.map((item) => item.id)).toEqual(['h0a', 'h0b', 'h1', 'h2']);
++    expect(state().history['s1']).toEqual({ offset: 0, total: 6, hasMore: false, loading: false });
++  });
++
++  it('mergeHistory 保留仅存在于直播流的条目，双方已有的 id 不重复', () => {
++    state().setHistory('s1', {
++      items: [userItem('h1'), userItem('h2')],
++      offset: 0,
++      total: 4,
++      hasMore: true,
++    });
++    // 直播消息：h2 已在历史中（去重），live1/live2 为直播独有
++    state().applyEvent({ type: 'user_message', sessionId: 's1', item: userItem('h2') });
++    state().applyEvent({ type: 'user_message', sessionId: 's1', item: userItem('live1') });
++    state().applyEvent({ type: 'user_message', sessionId: 's1', item: userItem('live2') });
++    expect(state().messages['s1']?.map((item) => item.id)).toEqual(['h1', 'h2', 'live1', 'live2']);
++
++    state().mergeHistory('s1', {
++      items: [userItem('h1'), userItem('h2'), userItem('h3')],
++      offset: 3,
++      total: 4,
++      hasMore: true,
++    });
++
++    expect(state().messages['s1']?.map((item) => item.id)).toEqual(['h1', 'h2', 'h3', 'live1', 'live2']);
++    expect(state().history['s1']).toEqual({ offset: 3, total: 4, hasMore: true, loading: false });
++  });
++});
+diff --git a/web/src/store.ts b/web/src/store.ts
+new file mode 100644
+index 0000000..51a23ee
+--- /dev/null
++++ b/web/src/store.ts
+@@ -0,0 +1,397 @@
++import { create } from 'zustand';
++import type {
++  AssistantBlock,
++  BootstrapPayload,
++  ChatItem,
++  HistoryPage,
++  PermissionRequest,
++  ProjectGroup,
++  QuestionRequest,
++  ServerEvent,
++  SessionSummary,
++} from '../../shared/types';
++import type { WsStatus } from './ws';
++
++export interface HistoryEntry {
++  offset: number;
++  total: number;
++  hasMore: boolean;
++  loading: boolean;
++}
++
++export interface AppStoreState {
++  connection: WsStatus;
++  sessions: SessionSummary[];
++  projects: ProjectGroup[];
++  selectedSessionId: string | null;
++  filter: { query: string; kind: 'all' | 'running' | 'waiting' };
++  showInternal: boolean;
++  showArchived: boolean;
++  messages: Record<string, ChatItem[]>;
++  history: Record<string, HistoryEntry>;
++  streaming: Record<string, { messageId: string; blocks: AssistantBlock[] } | null>;
++  pendingPermissions: Record<string, PermissionRequest>;
++  pendingQuestions: Record<string, QuestionRequest>;
++  externalConfirmed: Record<string, boolean>;
++  setConnection(status: WsStatus): void;
++  applyBootstrap(payload: BootstrapPayload): void;
++  applySessions(sessions: SessionSummary[], projects: ProjectGroup[]): void;
++  applyEvent(event: ServerEvent): void;
++  selectSession(id: string | null): void;
++  setFilter(patch: Partial<AppStoreState['filter']>): void;
++  setScope(showInternal: boolean, showArchived: boolean): void;
++  setHistory(sessionId: string, page: HistoryPage): void;
++  prependHistory(sessionId: string, page: HistoryPage): void;
++  mergeHistory(sessionId: string, page: HistoryPage): void;
++  confirmExternal(sessionId: string): void;
++}
++
++/** 追加条目并按稳定 id 去重。 */
++function appendItem(existing: ChatItem[] | undefined, item: ChatItem): ChatItem[] {
++  if (existing === undefined) {
++    return [item];
++  }
++  if (existing.some((current) => current.id === item.id)) {
++    return existing;
++  }
++  return [...existing, item];
++}
++
++/** 仅更新已知会话（列表与项目分组同时合并），未知 id 保持原数组。 */
++function mergeKnownSessions(
++  list: SessionSummary[],
++  sessionId: string,
++  patch: (session: SessionSummary) => Partial<SessionSummary>,
++): SessionSummary[] {
++  let changed = false;
++  const next = list.map((session) => {
++    if (session.sessionId !== sessionId) {
++      return session;
++    }
++    changed = true;
++    return { ...session, ...patch(session) };
++  });
++  return changed ? next : list;
++}
++
++function mergeSessionInProjects(
++  projects: ProjectGroup[],
++  sessionId: string,
++  patch: (session: SessionSummary) => Partial<SessionSummary>,
++): ProjectGroup[] {
++  let changed = false;
++  const next = projects.map((project) => {
++    const sessions = mergeKnownSessions(project.sessions, sessionId, patch);
++    if (sessions === project.sessions) {
++      return project;
++    }
++    changed = true;
++    return { ...project, sessions };
++  });
++  return changed ? next : projects;
++}
++
++function isKnownSession(state: AppStoreState, sessionId: string): boolean {
++  if (state.sessions.some((session) => session.sessionId === sessionId)) {
++    return true;
++  }
++  return state.projects.some((project) =>
++    project.sessions.some((session) => session.sessionId === sessionId),
++  );
++}
++
++function historyEntry(page: HistoryPage): HistoryEntry {
++  return { offset: page.offset, total: page.total, hasMore: page.hasMore, loading: false };
++}
++
++function deltaBlock(
++  current: AssistantBlock | undefined,
++  blockType: 'text' | 'thinking',
++  text: string,
++): AssistantBlock {
++  if (blockType === 'text') {
++    if (current !== undefined && current.type === 'text') {
++      return { type: 'text', text: current.text + text };
++    }
++    return { type: 'text', text };
++  }
++  if (current !== undefined && current.type === 'thinking') {
++    return { type: 'thinking', text: current.text + text };
++  }
++  return { type: 'thinking', text };
++}
++
++let errorSeq = 0;
++
++function nextErrorId(): string {
++  errorSeq += 1;
++  return `system-error-${Date.now()}-${errorSeq}`;
++}
++
++export const useAppStore = create<AppStoreState>((set, get) => ({
++  connection: 'closed',
++  sessions: [],
++  projects: [],
++  selectedSessionId: null,
++  filter: { query: '', kind: 'all' },
++  showInternal: false,
++  showArchived: false,
++  messages: {},
++  history: {},
++  streaming: {},
++  pendingPermissions: {},
++  pendingQuestions: {},
++  externalConfirmed: {},
++
++  setConnection: (status) => {
++    set({ connection: status });
++  },
++
++  applyBootstrap: (payload) => {
++    set({
++      sessions: payload.sessions,
++      projects: payload.projects,
++      pendingPermissions: Object.fromEntries(
++        payload.pendingPermissions.map((request) => [request.requestId, request]),
++      ),
++      pendingQuestions: Object.fromEntries(
++        payload.pendingQuestions.map((request) => [request.requestId, request]),
++      ),
++    });
++  },
++
++  applySessions: (sessions, projects) => {
++    set({ sessions, projects });
++  },
++
++  applyEvent: (event) => {
++    const state = get();
++    switch (event.type) {
++      case 'bootstrap': {
++        get().applyBootstrap(event.payload);
++        return;
++      }
++
++      case 'session_state': {
++        if (!isKnownSession(state, event.sessionId)) {
++          return;
++        }
++        const patch = (session: SessionSummary) => ({
++          status: event.status,
++          model: event.model !== undefined ? event.model : session.model,
++          permissionMode: event.permissionMode !== undefined ? event.permissionMode : session.permissionMode,
++          runtimeActive: event.runtimeActive,
++          queuedCount: event.queuedCount,
++        });
++        set({
++          sessions: mergeKnownSessions(state.sessions, event.sessionId, patch),
++          projects: mergeSessionInProjects(state.projects, event.sessionId, patch),
++        });
++        return;
++      }
++
++      case 'user_message': {
++        set({
++          messages: {
++            ...state.messages,
++            [event.sessionId]: appendItem(state.messages[event.sessionId], event.item),
++          },
++        });
++        return;
++      }
++
++      case 'assistant_message': {
++        set({
++          messages: {
++            ...state.messages,
++            [event.sessionId]: appendItem(state.messages[event.sessionId], event.item),
++          },
++          streaming: { ...state.streaming, [event.sessionId]: null },
++        });
++        return;
++      }
++
++      case 'tool_result': {
++        set({
++          messages: {
++            ...state.messages,
++            [event.sessionId]: appendItem(state.messages[event.sessionId], event.item),
++          },
++        });
++        return;
++      }
++
++      case 'stream_delta': {
++        const current = state.streaming[event.sessionId];
++        const buffer =
++          current !== null && current !== undefined && current.messageId === event.messageId
++            ? current
++            : { messageId: event.messageId, blocks: [] as AssistantBlock[] };
++        const blocks = buffer.blocks.slice();
++        while (blocks.length < event.blockIndex) {
++          blocks.push({ type: 'text', text: '' });
++        }
++        blocks[event.blockIndex] = deltaBlock(blocks[event.blockIndex], event.blockType, event.text);
++        set({
++          streaming: {
++            ...state.streaming,
++            [event.sessionId]: { messageId: event.messageId, blocks },
++          },
++        });
++        return;
++      }
++
++      case 'permission_request': {
++        set({
++          pendingPermissions: {
++            ...state.pendingPermissions,
++            [event.request.requestId]: event.request,
++          },
++        });
++        return;
++      }
++
++      case 'question_request': {
++        set({
++          pendingQuestions: {
++            ...state.pendingQuestions,
++            [event.request.requestId]: event.request,
++          },
++        });
++        return;
++      }
++
++      case 'permission_resolved': {
++        const pendingPermissions = { ...state.pendingPermissions };
++        delete pendingPermissions[event.requestId];
++        const pendingQuestions = { ...state.pendingQuestions };
++        delete pendingQuestions[event.requestId];
++        set({ pendingPermissions, pendingQuestions });
++        return;
++      }
++
++      case 'result': {
++        const patch = () => ({
++          status:
++            event.item.subtype === 'success' || event.item.subtype === 'interrupted'
++              ? ('idle' as const)
++              : ('error' as const),
++        });
++        set({
++          messages: {
++            ...state.messages,
++            [event.sessionId]: appendItem(state.messages[event.sessionId], event.item),
++          },
++          streaming: { ...state.streaming, [event.sessionId]: null },
++          sessions: mergeKnownSessions(state.sessions, event.sessionId, patch),
++          projects: mergeSessionInProjects(state.projects, event.sessionId, patch),
++        });
++        return;
++      }
++
++      case 'error': {
++        const sessionId = event.sessionId;
++        if (sessionId === undefined || sessionId.length === 0) {
++          return;
++        }
++        const note: ChatItem = {
++          kind: 'system',
++          id: nextErrorId(),
++          text: event.message,
++          level: 'error',
++        };
++        const patch = () => ({ status: 'error' as const });
++        const patchSessions =
++          event.code === 'runtime_error'
++            ? mergeKnownSessions(state.sessions, sessionId, patch)
++            : state.sessions;
++        const patchProjects =
++          event.code === 'runtime_error'
++            ? mergeSessionInProjects(state.projects, sessionId, patch)
++            : state.projects;
++        set({
++          messages: {
++            ...state.messages,
++            [sessionId]: appendItem(state.messages[sessionId], note),
++          },
++          sessions: patchSessions,
++          projects: patchProjects,
++        });
++        return;
++      }
++
++      case 'sessions_updated': {
++        // 保留 selectedSessionId：仅替换列表。
++        set({ sessions: event.sessions, projects: event.projects });
++        return;
++      }
++
++      default: {
++        // 未知事件类型静默忽略，绝不抛错。
++        return;
++      }
++    }
++  },
++
++  selectSession: (id) => {
++    set({ selectedSessionId: id });
++  },
++
++  setFilter: (patch) => {
++    set({ filter: { ...get().filter, ...patch } });
++  },
++
++  setScope: (showInternal, showArchived) => {
++    set({ showInternal, showArchived });
++  },
++
++  setHistory: (sessionId, page) => {
++    set((state) => ({
++      messages: { ...state.messages, [sessionId]: page.items },
++      history: { ...state.history, [sessionId]: historyEntry(page) },
++    }));
++  },
++
++  prependHistory: (sessionId, page) => {
++    set((state) => {
++      const existing = state.messages[sessionId] ?? [];
++      const existingIds = new Set(existing.map((item) => item.id));
++      const fresh = page.items.filter((item) => !existingIds.has(item.id));
++      return {
++        messages: { ...state.messages, [sessionId]: [...fresh, ...existing] },
++        history: { ...state.history, [sessionId]: historyEntry(page) },
++      };
++    });
++  },
++
++  mergeHistory: (sessionId, page) => {
++    set((state) => {
++      const existing = state.messages[sessionId] ?? [];
++      const seen = new Set<string>();
++      const historyItems: ChatItem[] = [];
++      for (const item of page.items) {
++        if (!seen.has(item.id)) {
++          seen.add(item.id);
++          historyItems.push(item);
++        }
++      }
++      const liveItems = existing.filter((item) => {
++        if (seen.has(item.id)) {
++          return false;
++        }
++        seen.add(item.id);
++        return true;
++      });
++      return {
++        messages: { ...state.messages, [sessionId]: [...historyItems, ...liveItems] },
++        history: { ...state.history, [sessionId]: historyEntry(page) },
++      };
++    });
++  },
++
++  confirmExternal: (sessionId) => {
++    set((state) => ({
++      externalConfirmed: { ...state.externalConfirmed, [sessionId]: true },
++    }));
++  },
++}));
+diff --git a/web/src/styles.css b/web/src/styles.css
+new file mode 100644
+index 0000000..37aa719
+--- /dev/null
++++ b/web/src/styles.css
+@@ -0,0 +1,143 @@
++@import "tailwindcss";
++
++/* ---------------------------------------------------------------------------
++   Claude Code 驾驶舱 — dark developer theme tokens.
++   Blue-tinted instrument panel: quiet surfaces, hairline structure, semantic
++   status colors carry the only saturated accents.
++--------------------------------------------------------------------------- */
++:root {
++  color-scheme: dark;
++
++  --bg: #0f141b;
++  --panel: #151b24;
++  --raised: #1a212c;
++  --line: #242d3a;
++  --line-strong: #303b4c;
++
++  --text: #d8dee9;
++  --text-dim: #aab3c2;
++  --muted: #8b95a7;
++  --faint: #5c6675;
++
++  --accent: #6c9bff;
++  --accent-soft: rgba(108, 155, 255, 0.14);
++
++  --ok: #5bb98c;
++  --warn: #e0a458;
++  --err: #e06c75;
++
++  --sans: ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC",
++    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
++  --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas,
++    "Noto Sans Mono CJK SC", monospace;
++}
++
++html,
++body,
++#root {
++  height: 100%;
++}
++
++body {
++  margin: 0;
++  background: var(--bg);
++  color: var(--text);
++  font-family: var(--sans);
++  font-size: 14px;
++  line-height: 1.55;
++  -webkit-font-smoothing: antialiased;
++}
++
++::selection {
++  background: var(--accent-soft);
++}
++
++:focus-visible {
++  outline: 2px solid var(--accent);
++  outline-offset: 1px;
++}
++
++code,
++pre,
++.mono {
++  font-family: var(--mono);
++}
++
++/* --- three-pane skeleton --------------------------------------------------- */
++
++.app-shell {
++  display: grid;
++  grid-template-columns: 260px minmax(0, 1fr) 320px;
++  height: 100%;
++  overflow: hidden;
++}
++
++.pane {
++  display: flex;
++  flex-direction: column;
++  min-height: 0;
++  background: var(--panel);
++}
++
++.pane-side {
++  border-right: 1px solid var(--line);
++}
++
++.pane-files {
++  border-left: 1px solid var(--line);
++  background: var(--bg);
++}
++
++.pane-head {
++  flex: none;
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  padding: 10px 12px;
++  background: var(--raised);
++  border-bottom: 1px solid var(--line);
++  font-size: 13px;
++}
++
++.pane-body {
++  flex: 1;
++  min-height: 0;
++  overflow: auto;
++  padding: 12px;
++}
++
++.pane-foot {
++  flex: none;
++  padding: 10px 12px;
++  background: var(--raised);
++  border-top: 1px solid var(--line);
++}
++
++.placeholder-line {
++  height: 10px;
++  border-radius: 3px;
++  background: var(--line);
++}
++
++.status-dot {
++  width: 8px;
++  height: 8px;
++  border-radius: 999px;
++  flex: none;
++}
++
++.status-dot.is-idle {
++  background: var(--faint);
++}
++
++.status-dot.is-running {
++  background: var(--ok);
++}
++
++.status-dot.is-waiting {
++  background: var(--warn);
++}
++
++.status-dot.is-error {
++  background: var(--err);
++}
+diff --git a/web/src/test-setup.ts b/web/src/test-setup.ts
+new file mode 100644
+index 0000000..f1eb77d
+--- /dev/null
++++ b/web/src/test-setup.ts
+@@ -0,0 +1,6 @@
++import { afterEach } from 'vitest';
++import { cleanup } from '@testing-library/react';
++
++afterEach(() => {
++  cleanup();
++});
+diff --git a/web/src/ws.test.ts b/web/src/ws.test.ts
+new file mode 100644
+index 0000000..f4d4588
+--- /dev/null
++++ b/web/src/ws.test.ts
+@@ -0,0 +1,180 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import type { ClientMessage, ServerEvent } from '../../shared/types';
++import { WsClient, type WsStatus } from './ws';
++
++class FakeSocket {
++  readonly sent: string[] = [];
++  closedByClient = false;
++  onopen: ((ev?: unknown) => void) | null = null;
++  onclose: ((ev?: unknown) => void) | null = null;
++  onmessage: ((ev: { data: unknown }) => void) | null = null;
++  onerror: ((ev?: unknown) => void) | null = null;
++
++  constructor(readonly url: string) {}
++
++  send(data: string): void {
++    this.sent.push(data);
++  }
++
++  close(): void {
++    this.closedByClient = true;
++  }
++
++  fireOpen(): void {
++    this.onopen?.(undefined);
++  }
++
++  fireClose(): void {
++    this.onclose?.(undefined);
++  }
++
++  fireMessage(event: ServerEvent): void {
++    this.onmessage?.({ data: JSON.stringify(event) });
++  }
++}
++
++const promptMessage: ClientMessage = {
++  type: 'refresh_sessions',
++  scope: 'default',
++  includeArchived: false,
++};
++
++describe('WsClient', () => {
++  let sockets: FakeSocket[];
++  let statuses: WsStatus[];
++  let events: ServerEvent[];
++  let client: WsClient;
++
++  function makeClient(url?: string): WsClient {
++    return new WsClient({
++      url,
++      createSocket: (socketUrl) => {
++        const socket = new FakeSocket(socketUrl);
++        sockets.push(socket);
++        return socket as unknown as WebSocket;
++      },
++      onEvent: (event) => events.push(event),
++      onStatus: (status) => statuses.push(status),
++    });
++  }
++
++  beforeEach(() => {
++    vi.useFakeTimers();
++    sockets = [];
++    statuses = [];
++    events = [];
++    client = makeClient('ws://test.local/ws');
++  });
++
++  afterEach(() => {
++    vi.useRealTimers();
++  });
++
++  it('connect 报告 connecting，socket 打开后报告 open', () => {
++    client.connect();
++    expect(client.status).toBe('connecting');
++    expect(statuses).toEqual(['connecting']);
++
++    sockets[0]!.fireOpen();
++    expect(client.status).toBe('open');
++    expect(statuses).toEqual(['connecting', 'open']);
++  });
++
++  it('连接断开后 1 秒重连', () => {
++    client.connect();
++    sockets[0]!.fireOpen();
++    sockets[0]!.fireClose();
++
++    expect(client.status).toBe('closed');
++    expect(sockets).toHaveLength(1);
++
++    vi.advanceTimersByTime(999);
++    expect(sockets).toHaveLength(1);
++    vi.advanceTimersByTime(1);
++    expect(sockets).toHaveLength(2);
++    expect(client.status).toBe('connecting');
++  });
++
++  it('连续断开（未成功打开）第二次等待 2 秒', () => {
++    client.connect();
++    sockets[0]!.fireOpen();
++    sockets[0]!.fireClose();
++    vi.advanceTimersByTime(1_000);
++    expect(sockets).toHaveLength(2);
++
++    // 第二次连接未打开就断开 → 延长到 2s
++    sockets[1]!.fireClose();
++    vi.advanceTimersByTime(1_999);
++    expect(sockets).toHaveLength(2);
++    vi.advanceTimersByTime(1);
++    expect(sockets).toHaveLength(3);
++  });
++
++  it('成功打开后重置重连延迟', () => {
++    client.connect();
++    sockets[0]!.fireOpen();
++    sockets[0]!.fireClose();
++    vi.advanceTimersByTime(1_000);
++    expect(sockets).toHaveLength(2);
++
++    sockets[1]!.fireOpen();
++    sockets[1]!.fireClose();
++    vi.advanceTimersByTime(999);
++    expect(sockets).toHaveLength(2);
++    vi.advanceTimersByTime(1);
++    expect(sockets).toHaveLength(3);
++  });
++
++  it('未打开时 send 被丢弃', () => {
++    client.connect();
++    client.send(promptMessage);
++    expect(sockets[0]!.sent).toHaveLength(0);
++
++    sockets[0]!.fireOpen();
++    client.send(promptMessage);
++    expect(sockets[0]!.sent).toHaveLength(1);
++    expect(JSON.parse(sockets[0]!.sent[0]!)).toEqual(promptMessage);
++
++    sockets[0]!.fireClose();
++    client.send(promptMessage);
++    expect(sockets[0]!.sent).toHaveLength(1);
++  });
++
++  it('每次重新打开都会收到 onStatus(open)', () => {
++    client.connect();
++    sockets[0]!.fireOpen();
++    sockets[0]!.fireClose();
++    vi.advanceTimersByTime(1_000);
++    sockets[1]!.fireOpen();
++
++    expect(client.status).toBe('open');
++    expect(statuses.filter((status) => status === 'open')).toHaveLength(2);
++  });
++
++  it('收到服务端消息时回调 onEvent', () => {
++    client.connect();
++    sockets[0]!.fireOpen();
++    sockets[0]!.fireMessage({ type: 'sessions_updated', sessions: [], projects: [] });
++
++    expect(events).toHaveLength(1);
++    expect(events[0]?.type).toBe('sessions_updated');
++  });
++
++  it('主动 close 后不再重连', () => {
++    client.connect();
++    sockets[0]!.fireOpen();
++    client.close();
++
++    expect(client.status).toBe('closed');
++    vi.advanceTimersByTime(20_000);
++    expect(sockets).toHaveLength(1);
++  });
++
++  it('默认地址由 location 派生', () => {
++    const derived = makeClient();
++    derived.connect();
++
++    const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
++    expect(sockets[0]!.url).toBe(`${protocol}://${location.host}/ws`);
++  });
++});
+diff --git a/web/src/ws.ts b/web/src/ws.ts
+new file mode 100644
+index 0000000..c0c47b1
+--- /dev/null
++++ b/web/src/ws.ts
+@@ -0,0 +1,137 @@
++import { WS_PATH, type ClientMessage, type ServerEvent } from '../../shared/types';
++
++export type WsStatus = 'connecting' | 'open' | 'closed';
++
++export interface WsClientOptions {
++  /** 默认 ws(s)://location.host/ws，连接时派生。 */
++  url?: string;
++  onEvent(event: ServerEvent): void;
++  onStatus(status: WsStatus): void;
++  /** 测试注入用的 socket 工厂。 */
++  createSocket?: (url: string) => WebSocket;
++}
++
++/** 重连退避序列；成功打开后重置。 */
++const RECONNECT_DELAYS = [1_000, 2_000, 4_000, 8_000, 10_000] as const;
++
++function defaultUrl(): string {
++  const protocol = globalThis.location.protocol === 'https:' ? 'wss' : 'ws';
++  return `${protocol}://${globalThis.location.host}${WS_PATH}`;
++}
++
++export class WsClient {
++  private readonly opts: WsClientOptions;
++  private socket: WebSocket | null = null;
++  private timer: ReturnType<typeof setTimeout> | null = null;
++  private attempt = 0;
++  private currentStatus: WsStatus = 'closed';
++  private stopped = false;
++
++  constructor(opts: WsClientOptions) {
++    this.opts = opts;
++  }
++
++  get status(): WsStatus {
++    return this.currentStatus;
++  }
++
++  connect(): void {
++    this.stopped = false;
++    if (this.socket !== null || this.timer !== null) {
++      return;
++    }
++    this.openSocket();
++  }
++
++  send(message: ClientMessage): void {
++    if (this.currentStatus !== 'open' || this.socket === null) {
++      return;
++    }
++    this.socket.send(JSON.stringify(message));
++  }
++
++  close(): void {
++    this.stopped = true;
++    if (this.timer !== null) {
++      clearTimeout(this.timer);
++      this.timer = null;
++    }
++    const socket = this.socket;
++    this.socket = null;
++    if (socket !== null) {
++      socket.onopen = null;
++      socket.onclose = null;
++      socket.onmessage = null;
++      socket.onerror = null;
++      socket.close();
++    }
++    this.setStatus('closed');
++  }
++
++  private setStatus(status: WsStatus): void {
++    if (this.currentStatus === status) {
++      return;
++    }
++    this.currentStatus = status;
++    this.opts.onStatus(status);
++  }
++
++  private openSocket(): void {
++    const url = this.opts.url ?? defaultUrl();
++    this.setStatus('connecting');
++    const create = this.opts.createSocket ?? ((target: string) => new WebSocket(target));
++    const socket = create(url);
++    this.socket = socket;
++
++    socket.onopen = () => {
++      if (this.socket !== socket) {
++        return;
++      }
++      this.attempt = 0;
++      this.setStatus('open');
++    };
++
++    socket.onclose = () => {
++      if (this.socket !== socket) {
++        return;
++      }
++      this.socket = null;
++      this.setStatus('closed');
++      if (this.stopped) {
++        return;
++      }
++      this.scheduleReconnect();
++    };
++
++    socket.onerror = () => {
++      // 错误总是伴随 close 事件处理。
++    };
++
++    socket.onmessage = (event: MessageEvent) => {
++      if (this.socket !== socket) {
++        return;
++      }
++      let parsed: unknown;
++      try {
++        parsed = JSON.parse(String(event.data));
++      } catch {
++        return;
++      }
++      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
++        this.opts.onEvent(parsed as ServerEvent);
++      }
++    };
++  }
++
++  private scheduleReconnect(): void {
++    const index = Math.min(this.attempt, RECONNECT_DELAYS.length - 1);
++    const delay = RECONNECT_DELAYS[index] ?? RECONNECT_DELAYS[RECONNECT_DELAYS.length - 1]!;
++    this.attempt += 1;
++    this.timer = setTimeout(() => {
++      this.timer = null;
++      if (!this.stopped) {
++        this.openSocket();
++      }
++    }, delay);
++  }
++}
+diff --git a/web/tsconfig.json b/web/tsconfig.json
+new file mode 100644
+index 0000000..b1516f8
+--- /dev/null
++++ b/web/tsconfig.json
+@@ -0,0 +1,9 @@
++{
++  "extends": "../tsconfig.json",
++  "compilerOptions": {
++    "lib": ["ES2022", "DOM", "DOM.Iterable"],
++    "jsx": "react-jsx",
++    "types": ["vite/client", "node"]
++  },
++  "include": ["src", "vite.config.ts", "../shared"]
++}
+diff --git a/web/vite.config.ts b/web/vite.config.ts
+new file mode 100644
+index 0000000..ccdb703
+--- /dev/null
++++ b/web/vite.config.ts
+@@ -0,0 +1,26 @@
++import { fileURLToPath } from 'node:url';
++import { defineConfig } from 'vite';
++import react from '@vitejs/plugin-react';
++import tailwindcss from '@tailwindcss/vite';
++
++export default defineConfig({
++  root: fileURLToPath(new URL('.', import.meta.url)),
++  plugins: [react(), tailwindcss()],
++  server: {
++    port: 5173,
++    proxy: {
++      '/api': {
++        target: 'http://127.0.0.1:3000',
++        changeOrigin: true,
++      },
++      '/ws': {
++        target: 'ws://127.0.0.1:3000',
++        ws: true,
++      },
++    },
++  },
++  build: {
++    outDir: 'dist',
++    emptyOutDir: true,
++  },
++});
+diff --git a/web/vitest.config.ts b/web/vitest.config.ts
+new file mode 100644
+index 0000000..7724b60
+--- /dev/null
++++ b/web/vitest.config.ts
+@@ -0,0 +1,15 @@
++import { fileURLToPath } from 'node:url';
++import { defineConfig } from 'vitest/config';
++import react from '@vitejs/plugin-react';
++
++export default defineConfig({
++  plugins: [react()],
++  // Repo root so positional filters like `web/src/format.test.ts` resolve
++  // no matter which directory npm is run from.
++  root: fileURLToPath(new URL('..', import.meta.url)),
++  test: {
++    environment: 'jsdom',
++    include: ['web/src/**/*.test.{ts,tsx}'],
++    setupFiles: ['web/src/test-setup.ts'],
++  },
++});

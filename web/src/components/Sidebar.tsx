@@ -210,7 +210,15 @@ export default function Sidebar(props: SidebarProps) {
   };
 
   return (
-    <aside className="pane pane-side">
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        flex: 1,
+        minHeight: 0,
+        minWidth: 0,
+      }}
+    >
       <header className="pane-head">
         <span className="font-medium">会话</span>
         <span className="ml-auto flex items-center gap-2 text-[12px]">
@@ -492,6 +500,6 @@ export default function Sidebar(props: SidebarProps) {
           {theme === 'light' ? '深色' : '浅色'}
         </button>
       </footer>
-    </aside>
+    </div>
   );
 }

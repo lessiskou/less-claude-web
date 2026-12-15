@@ -444,3 +444,126 @@ describe('命令补全兜底', () => {
     expect(await screen.findByRole('option', { name: /\/help/ })).toBeTruthy();
   });
 });
+
+describe('项目目录与预览布局', () => {
+  it('左侧项目目录点击文件后在右侧预览面板显示内容', async () => {
+    const user = userEvent.setup();
+    apiMocks.fetchMessages.mockResolvedValue({
+      items: [],
+      offset: 0,
+      total: 0,
+      hasMore: false,
+      stats: ZERO_STATS,
+    });
+    apiMocks.fetchTree.mockResolvedValue({
+      root: 'C:/repo/alpha',
+      path: 'C:/repo/alpha',
+      entries: [{ name: 'README.md', path: 'C:/repo/alpha/README.md', kind: 'file' }],
+    });
+    apiMocks.fetchFile.mockResolvedValue({
+      kind: 'text',
+      path: 'C:/repo/alpha/README.md',
+      size: 12,
+      content: '预览内容',
+      truncated: false,
+      language: 'text',
+    });
+    apiMocks.rawFileUrl.mockReturnValue('/api/raw');
+    const payload = bootstrapPayload();
+    const alpha = webSession('s1', { title: '会话一', cwd: 'C:/repo/alpha' });
+    payload.sessions = [alpha];
+    payload.projects = [{ key: 'alpha', name: 'alpha', cwd: 'C:/repo/alpha', sessions: [alpha] }];
+    apiMocks.fetchBootstrap.mockResolvedValue(payload);
+    useAppStore.setState({ selectedSessionId: 's1' });
+
+    render(<App />);
+    openSocket();
+
+    expect(await screen.findByText('项目目录')).toBeTruthy();
+    await user.click(await screen.findByRole('button', { name: 'README.md' }));
+
+    await waitFor(() =>
+      expect(apiMocks.fetchFile).toHaveBeenCalledWith('C:/repo/alpha', 'C:/repo/alpha/README.md'),
+    );
+    expect(await screen.findByText('预览内容')).toBeTruthy();
+  });
+
+  it('切换会话后清空右侧预览', async () => {
+    const user = userEvent.setup();
+    apiMocks.fetchMessages.mockResolvedValue({
+      items: [],
+      offset: 0,
+      total: 0,
+      hasMore: false,
+      stats: ZERO_STATS,
+    });
+    apiMocks.fetchTree.mockImplementation(async (root) =>
+      root === 'C:/repo/alpha'
+        ? {
+            root,
+            path: root,
+            entries: [{ name: 'README.md', path: 'C:/repo/alpha/README.md', kind: 'file' }],
+          }
+        : { root, path: root, entries: [] },
+    );
+    apiMocks.fetchFile.mockResolvedValue({
+      kind: 'text',
+      path: 'C:/repo/alpha/README.md',
+      size: 12,
+      content: '预览内容',
+      truncated: false,
+      language: 'text',
+    });
+    apiMocks.rawFileUrl.mockReturnValue('/api/raw');
+    const payload = bootstrapPayload();
+    const alpha = webSession('s1', { title: '会话一', cwd: 'C:/repo/alpha' });
+    const beta = webSession('s2', { title: '会话二', cwd: 'C:/repo/beta', lastModified: 2_000 });
+    payload.sessions = [alpha, beta];
+    payload.projects = [
+      { key: 'alpha', name: 'alpha', cwd: 'C:/repo/alpha', sessions: [alpha] },
+      { key: 'beta', name: 'beta', cwd: 'C:/repo/beta', sessions: [beta] },
+    ];
+    apiMocks.fetchBootstrap.mockResolvedValue(payload);
+    useAppStore.setState({ selectedSessionId: 's1' });
+
+    render(<App />);
+    openSocket();
+
+    await user.click(await screen.findByRole('button', { name: 'README.md' }));
+    expect(await screen.findByText('预览内容')).toBeTruthy();
+
+    await user.click(screen.getByText('会话二'));
+    await waitFor(() => expect(useAppStore.getState().selectedSessionId).toBe('s2'));
+
+    expect(screen.queryByText('预览内容')).toBeNull();
+    expect(screen.getByText('从左侧项目目录选择文件预览')).toBeTruthy();
+  });
+
+  it('折叠预览面板时 shell 收缩为 744px 最小宽度', async () => {
+    const user = userEvent.setup();
+    apiMocks.fetchMessages.mockResolvedValue({
+      items: [],
+      offset: 0,
+      total: 0,
+      hasMore: false,
+      stats: ZERO_STATS,
+    });
+    apiMocks.fetchTree.mockResolvedValue({ root: 'C:/repo/alpha', path: 'C:/repo/alpha', entries: [] });
+    const payload = bootstrapPayload();
+    const alpha = webSession('s1', { title: '会话一', cwd: 'C:/repo/alpha' });
+    payload.sessions = [alpha];
+    payload.projects = [{ key: 'alpha', name: 'alpha', cwd: 'C:/repo/alpha', sessions: [alpha] }];
+    apiMocks.fetchBootstrap.mockResolvedValue(payload);
+    useAppStore.setState({ selectedSessionId: 's1' });
+
+    render(<App />);
+    openSocket();
+
+    await user.click(await screen.findByRole('button', { name: '折叠预览面板' }));
+
+    const shell = document.querySelector('.app-shell') as HTMLElement;
+    expect(shell.style.minWidth).toBe('744px');
+    expect(shell.style.gridTemplateColumns).toBe('280px minmax(420px, 1fr) 44px');
+    expect(screen.getByRole('button', { name: '展开预览面板' })).toBeTruthy();
+  });
+});

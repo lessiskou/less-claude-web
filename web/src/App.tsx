@@ -14,10 +14,11 @@ import { useAppStore, type AppStoreState } from './store';
 import { WsClient } from './ws';
 import Composer from './components/Composer';
 import EmptyState from './components/EmptyState';
-import FilePanel from './components/FilePanel';
 import MessageList from './components/MessageList';
 import NewSessionDialog, { type CreateSessionInput } from './components/NewSessionDialog';
 import PendingRequests from './components/PendingRequests';
+import PreviewPanel from './components/PreviewPanel';
+import ProjectFilesPanel from './components/ProjectFilesPanel';
 import SessionHeader from './components/SessionHeader';
 import SessionStatsBar from './components/SessionStatsBar';
 import Sidebar from './components/Sidebar';
@@ -90,6 +91,7 @@ export default function App() {
   const pendingQuestions = useAppStore((state) => state.pendingQuestions);
 
   const [dialogCwd, setDialogCwd] = useState<string | null>(null);
+  const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
   const [filesCollapsed, setFilesCollapsed] = useState(false);
   const [theme, setTheme] = useState<Theme>(() => loadTheme());
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -102,6 +104,11 @@ export default function App() {
   useEffect(() => {
     applyTheme(theme);
   }, [theme]);
+
+  // 切换会话时清空右侧预览，避免显示上一会话的文件。
+  useEffect(() => {
+    setSelectedFilePath(null);
+  }, [selectedSessionId]);
 
   const handleToggleTheme = (): void => {
     const next: Theme = theme === 'light' ? 'dark' : 'light';
@@ -214,6 +221,7 @@ export default function App() {
 
   const handleSelect = (sessionId: string): void => {
     statsSeqRef.current += 1;
+    setSelectedFilePath(null);
     useAppStore.getState().selectSession(sessionId);
     loadSession(sessionId);
   };
@@ -361,6 +369,7 @@ export default function App() {
       });
     }
     state.applySessions([summary, ...state.sessions], nextProjects);
+    setSelectedFilePath(null);
     state.selectSession(input.sessionId);
     wsRef.current?.send({ type: 'create_session', ...input });
     loadSession(input.sessionId);
@@ -389,32 +398,42 @@ export default function App() {
   return (
     <div
       className="app-shell"
-      // 文件面板折叠时把右栏网格轨道收到窄条宽度，归还空间给会话区。
+      // 预览面板折叠时把右栏网格轨道收到窄条宽度，归还空间给会话区。
       style={
-        filesCollapsed ? { gridTemplateColumns: '260px minmax(0, 1fr) 44px' } : undefined
+        filesCollapsed
+          ? { gridTemplateColumns: '280px minmax(420px, 1fr) 44px', minWidth: 744 }
+          : undefined
       }
     >
-      {/* 左栏：项目 / 会话 */}
-      <Sidebar
-        sessions={sessions}
-        projects={projects}
-        selectedSessionId={selectedSessionId}
-        filter={filter}
-        showInternal={showInternal}
-        showArchived={showArchived}
-        waitingCount={waitingCount}
-        notificationsEnabled={notificationsEnabled}
-        notificationsDenied={notificationsDenied}
-        theme={theme}
-        claudeCodeVersion={claudeCodeVersion}
-        onSelect={handleSelect}
-        onNewSession={openDialog}
-        onRefreshSessions={handleRefreshSessions}
-        onFilterChange={handleFilterChange}
-        onScopeChange={handleScopeChange}
-        onEnableNotifications={handleEnableNotifications}
-        onToggleTheme={handleToggleTheme}
-      />
+      {/* 左栏：上方项目 / 会话，下方项目目录树 */}
+      <aside className="pane pane-side left-column">
+        <Sidebar
+          sessions={sessions}
+          projects={projects}
+          selectedSessionId={selectedSessionId}
+          filter={filter}
+          showInternal={showInternal}
+          showArchived={showArchived}
+          waitingCount={waitingCount}
+          notificationsEnabled={notificationsEnabled}
+          notificationsDenied={notificationsDenied}
+          theme={theme}
+          claudeCodeVersion={claudeCodeVersion}
+          onSelect={handleSelect}
+          onNewSession={openDialog}
+          onRefreshSessions={handleRefreshSessions}
+          onFilterChange={handleFilterChange}
+          onScopeChange={handleScopeChange}
+          onEnableNotifications={handleEnableNotifications}
+          onToggleTheme={handleToggleTheme}
+        />
+        <ProjectFilesPanel
+          key={selectedSessionId ?? 'none'}
+          cwd={selected?.cwd ?? null}
+          loadTree={(root, path, showHidden) => fileApi.fetchTree(root, path, showHidden)}
+          onOpenFile={setSelectedFilePath}
+        />
+      </aside>
 
       {/* 中栏：会话头 + 消息流 + 输入区 */}
       <main className="pane">
@@ -495,18 +514,19 @@ export default function App() {
         </footer>
       </main>
 
-      {/* 右栏：文件树 + 预览（可折叠为窄条） */}
+      {/* 右栏：整栏文件预览（可折叠为窄条） */}
       <aside
         className="pane pane-files"
         style={filesCollapsed ? { width: 44, minWidth: 0 } : undefined}
       >
-        <FilePanel
+        <PreviewPanel
           key={selectedSessionId ?? 'none'}
           cwd={selected?.cwd ?? null}
-          theme={theme}
-          loadTree={(root, path, showHidden) => fileApi.fetchTree(root, path, showHidden)}
+          selectedPath={selectedFilePath}
           loadFile={(root, path) => fileApi.fetchFile(root, path)}
           rawUrl={(root, path) => fileApi.rawFileUrl(root, path)}
+          theme={theme}
+          onClose={() => setSelectedFilePath(null)}
           onCollapsedChange={setFilesCollapsed}
         />
       </aside>

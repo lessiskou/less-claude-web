@@ -91,6 +91,7 @@ body {
   font-size: 14px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
+  overflow: auto;
 }
 
 ::selection {
@@ -112,20 +113,27 @@ pre,
 
 .app-shell {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr) 320px;
+  grid-template-columns: 280px minmax(420px, 1fr) 380px;
+  min-width: 1080px;
+  min-height: 560px;
   height: 100%;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .pane {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   background: var(--panel);
 }
 
 .pane-side {
   border-right: 1px solid var(--line);
+}
+
+.left-column {
+  overflow: hidden;
 }
 
 .pane-files {

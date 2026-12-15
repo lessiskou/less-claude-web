@@ -22,17 +22,23 @@ const STATUS_COLOR: Record<ToolStatus, string> = {
   error: 'var(--err)',
 };
 
-/** 头部一行摘要：Bash 取命令、Edit/Write/Read 取路径，其余留空。 */
+/** 头部一行摘要：Bash 取命令、Edit/Write/Read 取路径，其余留空。畸形 input 返回空摘要。 */
 function oneLineSummary(block: ToolUseBlock): string {
-  const { name, input } = block;
-  if (name === 'Bash' && typeof input.command === 'string') {
-    return input.command;
+  const { name } = block;
+  const input: unknown = block.input;
+  // 畸形 payload（input 为 null/undefined/非对象）不摘要，且绝不抛错。
+  if (input === null || typeof input !== 'object') {
+    return '';
+  }
+  const fields = input as Record<string, unknown>;
+  if (name === 'Bash' && typeof fields.command === 'string') {
+    return fields.command;
   }
   if (
     (name === 'Edit' || name === 'Write' || name === 'Read') &&
-    typeof input.filePath === 'string'
+    typeof fields.filePath === 'string'
   ) {
-    return input.filePath;
+    return fields.filePath;
   }
   return '';
 }

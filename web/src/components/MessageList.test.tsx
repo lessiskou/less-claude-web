@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type {
   AssistantBlock,
@@ -163,6 +163,52 @@ describe('MessageList', () => {
     ] as unknown as ChatItem[];
 
     expect(() => render(<MessageList {...baseProps} items={items} />)).not.toThrow();
+  });
+
+  it('畸形 tool_use（input 为 null/undefined）渲染与展开都不抛错', async () => {
+    const user = userEvent.setup();
+    const items: ChatItem[] = [
+      assistant('a1', [
+        { type: 'tool_use', toolUseId: 't1', name: 'Bash', input: null },
+        { type: 'tool_use', toolUseId: 't2', name: 'Read', input: undefined },
+      ] as unknown as AssistantBlock[]),
+    ];
+
+    expect(() => render(<MessageList {...baseProps} items={items} />)).not.toThrow();
+    expect(screen.getByText('Bash')).toBeTruthy();
+    expect(screen.getByText('Read')).toBeTruthy();
+
+    // 展开输入 JSON（safeJson 走 undefined 分支）同样不抛错。
+    await user.click(screen.getAllByRole('button', { name: '展开详情' })[0]!);
+    expect(screen.getByText('输入')).toBeTruthy();
+  });
+
+  it('切换 sessionId 时回到会话底部（上一会话上翻后不继承滚动位置）', () => {
+    const itemsA: ChatItem[] = [
+      { kind: 'user', id: 'a1', text: '会话 A 的消息' },
+    ];
+    const itemsB: ChatItem[] = [
+      { kind: 'user', id: 'b1', text: '会话 B 的消息' },
+    ];
+    const { container, rerender } = render(
+      <MessageList {...baseProps} sessionId="session-a" items={itemsA} />,
+    );
+    const scroller = container.firstElementChild as HTMLElement;
+    expect(scroller).not.toBeNull();
+
+    // jsdom 无布局：打桩高度，模拟一个 1000px 高、视口 400px 的滚动容器。
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { value: 400, configurable: true });
+
+    // 用户在会话 A 上翻（距底 500px > 80px）。
+    scroller.scrollTop = 100;
+    fireEvent.scroll(scroller);
+    expect(scroller.scrollTop).toBe(100);
+
+    // 切到会话 B：必须重置为底部，而不是继承 A 的滚动位置。
+    rerender(<MessageList {...baseProps} sessionId="session-b" items={itemsB} />);
+    expect(scroller.scrollTop).toBe(scroller.scrollHeight);
+    expect(scroller.scrollTop).toBe(1000);
   });
 
   it('渲染流式中的助手块', () => {

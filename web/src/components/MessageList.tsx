@@ -321,6 +321,20 @@ export default function MessageList({
   const containerRef = useRef<HTMLDivElement>(null);
   const nearBottomRef = useRef(true);
 
+  // 切换会话时回到该会话的底部：上翻状态属于上一个会话，不跨会话继承。
+  useEffect(() => {
+    nearBottomRef.current = true;
+    const element = containerRef.current;
+    if (element === null) {
+      return;
+    }
+    try {
+      element.scrollTop = element.scrollHeight;
+    } catch {
+      // 不支持滚动的环境（jsdom）：忽略。
+    }
+  }, [sessionId]);
+
   // 贴底时内容更新自动滚动；用户上翻后不打扰。
   useEffect(() => {
     const element = containerRef.current;

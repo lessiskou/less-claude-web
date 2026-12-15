@@ -3,9 +3,11 @@ import { PanelRightClose, PanelRightOpen, RefreshCw } from 'lucide-react';
 import type { FilePreviewResponse, TreeResponse } from '../../../shared/types';
 import FilePreview from './FilePreview';
 import FileTree from './FileTree';
+import type { Theme } from '../theme';
 
 export interface FilePanelProps {
   cwd: string | null;
+  theme: Theme;
   loadTree(root: string, path: string, showHidden: boolean): Promise<TreeResponse>;
   loadFile(root: string, path: string): Promise<FilePreviewResponse>;
   rawUrl(root: string, path: string): string;
@@ -29,6 +31,7 @@ const iconButtonStyle = {
 /** 右栏：文件树 + 预览，可整体折叠为窄条。会话 cwd 变化时整块重置（App 还会按会话重新挂载）。 */
 export default function FilePanel({
   cwd,
+  theme,
   loadTree,
   loadFile,
   rawUrl,
@@ -184,6 +187,7 @@ export default function FilePanel({
             key={selectedPath}
             root={cwd}
             path={selectedPath}
+            theme={theme}
             loadFile={loadFile}
             rawUrl={rawUrl}
             onClose={() => setSelectedPath(null)}

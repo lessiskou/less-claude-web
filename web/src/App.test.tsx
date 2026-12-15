@@ -345,3 +345,17 @@ describe('会话统计刷新', () => {
     expect(useAppStore.getState().stats['s1']).toEqual(ZERO_STATS);
   });
 });
+
+describe('主题切换', () => {
+  it('默认浅色，点击侧栏按钮切到深色并持久化', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe('light'));
+    await user.click(screen.getByRole('button', { name: '切换到深色主题' }));
+
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(localStorage.getItem('lcw.theme')).toBe('dark');
+    expect(screen.getByRole('button', { name: '切换到浅色主题' })).toBeTruthy();
+  });
+});

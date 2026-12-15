@@ -36,7 +36,9 @@ function textPreview(overrides: Partial<TextPreview> = {}): TextPreview {
 }
 
 function fakeHighlight(): Highlight {
-  return vi.fn<Highlight>(async (code: string) => `<span data-hl="1">${escapeHtml(code)}</span>`);
+  return vi.fn<Highlight>(
+    async (code: string) => `<span data-hl="1">${escapeHtml(code)}</span>`,
+  );
 }
 
 function renderPreview(
@@ -52,6 +54,7 @@ function renderPreview(
   const props: FilePreviewProps = {
     root: ROOT,
     path: CODE_PATH,
+    theme: 'light',
     loadFile,
     rawUrl,
     highlight,
@@ -70,7 +73,7 @@ describe('FilePreview', () => {
     expect(screen.getByTestId('file-line-numbers').textContent).toBe('1\n2');
 
     await waitFor(() => {
-      expect(highlight).toHaveBeenCalledWith(TEXT_CONTENT, 'typescript');
+      expect(highlight).toHaveBeenCalledWith(TEXT_CONTENT, 'typescript', 'light');
       expect(container.querySelector('[data-hl="1"]')).not.toBeNull();
     });
     expect(container.querySelector('[data-hl="1"]')?.textContent).toBe(TEXT_CONTENT);
@@ -202,5 +205,30 @@ describe('FilePreview', () => {
     renderPreview(textPreview(), { loadFile });
 
     expect(await screen.findByText(/文件或目录不存在/)).toBeTruthy();
+  });
+
+  it('主题切换后重新高亮并传入当前主题', async () => {
+    const highlight = fakeHighlight();
+    const { rerender, ...rest } = renderPreview(textPreview(), { highlight });
+
+    await waitFor(() => {
+      expect(highlight).toHaveBeenLastCalledWith(TEXT_CONTENT, 'typescript', 'light');
+    });
+
+    rerender(
+      <FilePreview
+        {...rest.props}
+        theme="dark"
+        highlight={highlight}
+        loadFile={rest.loadFile}
+        rawUrl={rest.rawUrl}
+        onClose={rest.onClose}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(highlight).toHaveBeenCalledTimes(2);
+      expect(highlight).toHaveBeenLastCalledWith(TEXT_CONTENT, 'typescript', 'dark');
+    });
   });
 });

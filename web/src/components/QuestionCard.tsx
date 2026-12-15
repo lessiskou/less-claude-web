@@ -29,7 +29,7 @@ const chipStyle: CSSProperties = {
   lineHeight: '16px',
   padding: '0 6px',
   borderRadius: 3,
-  border: '1px solid rgba(108, 155, 255, 0.45)',
+  border: '1px solid var(--accent-border)',
   background: 'var(--accent-soft)',
   color: 'var(--accent)',
 };

@@ -1,5 +1,5 @@
 import { useState, type CSSProperties } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, Moon, Sun } from 'lucide-react';
 import type {
   ProjectGroup,
   SessionSource,
@@ -8,6 +8,7 @@ import type {
 } from '../../../shared/types';
 import type { AppStoreState } from '../store';
 import { relativeTime } from '../format';
+import type { Theme } from '../theme';
 
 export interface SidebarProps {
   sessions: SessionSummary[];
@@ -20,12 +21,14 @@ export interface SidebarProps {
   notificationsEnabled: boolean;
   /** Notification.permission === 'denied'；默认 false（可选，旧调用无需改）。 */
   notificationsDenied?: boolean;
+  theme: Theme;
   onSelect(sessionId: string): void;
   onNewSession(): void;
   onRefreshSessions(): void;
   onFilterChange(patch: Partial<AppStoreState['filter']>): void;
   onScopeChange(showInternal: boolean, showArchived: boolean): void;
   onEnableNotifications(): void;
+  onToggleTheme(): void;
 }
 
 const SOURCE_LABEL: Record<SessionSource, string> = {
@@ -164,12 +167,14 @@ export default function Sidebar(props: SidebarProps) {
     waitingCount,
     notificationsEnabled,
     notificationsDenied = false,
+    theme,
     onSelect,
     onNewSession,
     onRefreshSessions,
     onFilterChange,
     onScopeChange,
     onEnableNotifications,
+    onToggleTheme,
   } = props;
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -310,7 +315,7 @@ export default function Sidebar(props: SidebarProps) {
             background: notificationsEnabled ? 'var(--accent-soft)' : 'transparent',
             border: `1px solid ${
               notificationsDenied
-                ? 'rgba(224, 108, 117, 0.4)'
+                ? 'var(--err-border)'
                 : notificationsEnabled
                   ? 'var(--line-strong)'
                   : 'var(--line)'
@@ -448,6 +453,28 @@ export default function Sidebar(props: SidebarProps) {
           })
         )}
       </div>
+
+      <footer
+        className="flex items-center gap-2"
+        style={{ padding: '8px 12px', borderTop: '1px solid var(--line)' }}
+      >
+        <button
+          type="button"
+          aria-label={theme === 'light' ? '切换到深色主题' : '切换到浅色主题'}
+          title={theme === 'light' ? '切换到深色主题' : '切换到浅色主题'}
+          onClick={onToggleTheme}
+          className="flex items-center gap-1.5 rounded px-2 py-1 text-[12px]"
+          style={{
+            background: 'transparent',
+            border: '1px solid var(--line)',
+            color: 'var(--muted)',
+            cursor: 'pointer',
+          }}
+        >
+          {theme === 'light' ? <Moon size={13} /> : <Sun size={13} />}
+          {theme === 'light' ? '深色' : '浅色'}
+        </button>
+      </footer>
     </aside>
   );
 }

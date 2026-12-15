@@ -77,12 +77,14 @@ function makeProps() {
     showArchived: false,
     waitingCount: 1,
     notificationsEnabled: false,
+    theme: 'light' as const,
     onSelect: vi.fn(),
     onNewSession: vi.fn(),
     onRefreshSessions: vi.fn(),
     onFilterChange: vi.fn(),
     onScopeChange: vi.fn(),
     onEnableNotifications: vi.fn(),
+    onToggleTheme: vi.fn(),
   };
 }
 
@@ -285,6 +287,18 @@ describe('Sidebar', () => {
 
     await user.click(screen.getByRole('button', { name: '开启通知' }));
     expect(props.onEnableNotifications).toHaveBeenCalledTimes(1);
+  });
+
+  it('主题切换按钮按当前主题显示标签并调用 onToggleTheme', async () => {
+    const user = userEvent.setup();
+    const props = makeProps();
+    const { rerender } = render(<Sidebar {...props} />);
+
+    await user.click(screen.getByRole('button', { name: '切换到深色主题' }));
+    expect(props.onToggleTheme).toHaveBeenCalledTimes(1);
+
+    rerender(<Sidebar {...props} theme="dark" />);
+    expect(screen.getByRole('button', { name: '切换到浅色主题' })).toBeTruthy();
   });
 
   it('搜索无结果时显示「没有匹配的会话」', async () => {

@@ -1,11 +1,50 @@
 @import "tailwindcss";
 
 /* ---------------------------------------------------------------------------
-   Claude Code 驾驶舱 — dark developer theme tokens.
-   Blue-tinted instrument panel: quiet surfaces, hairline structure, semantic
-   status colors carry the only saturated accents.
+   Claude Code 驾驶舱 — light default palette + dark developer override.
+   Quiet surfaces, hairline structure, semantic status colors carry the only
+   saturated accents.
 --------------------------------------------------------------------------- */
-:root {
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+
+  --bg: #f6f8fb;
+  --panel: #ffffff;
+  --raised: #eef2f7;
+  --line: #dde4ee;
+  --line-strong: #c5d0df;
+
+  --text: #1b2430;
+  --text-dim: #3b4758;
+  --muted: #5f6b7c;
+  --faint: #8a94a4;
+
+  --accent: #2f6ae0;
+  --accent-soft: rgba(47, 106, 224, 0.12);
+
+  --ok: #23865b;
+  --warn: #a66212;
+  --err: #c93b45;
+
+  --overlay: rgba(15, 23, 35, 0.42);
+  --err-soft: rgba(201, 59, 69, 0.10);
+  --err-border: rgba(201, 59, 69, 0.45);
+  --err-soft-strong: rgba(201, 59, 69, 0.16);
+  --warn-soft: rgba(166, 98, 18, 0.10);
+  --warn-border: rgba(166, 98, 18, 0.55);
+  --ok-soft: rgba(35, 134, 91, 0.10);
+  --ok-border: rgba(35, 134, 91, 0.45);
+  --accent-border: rgba(47, 106, 224, 0.45);
+  --shadow: 0 12px 32px rgba(15, 23, 35, 0.16);
+
+  --sans: ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas,
+    "Noto Sans Mono CJK SC", monospace;
+}
+
+[data-theme='dark'] {
   color-scheme: dark;
 
   --bg: #0f141b;
@@ -26,10 +65,16 @@
   --warn: #e0a458;
   --err: #e06c75;
 
-  --sans: ui-sans-serif, -apple-system, "Segoe UI", "PingFang SC",
-    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
-  --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas,
-    "Noto Sans Mono CJK SC", monospace;
+  --overlay: rgba(4, 7, 12, 0.66);
+  --err-soft: rgba(224, 108, 117, 0.10);
+  --err-border: rgba(224, 108, 117, 0.55);
+  --err-soft-strong: rgba(224, 108, 117, 0.16);
+  --warn-soft: rgba(224, 164, 88, 0.10);
+  --warn-border: rgba(224, 164, 88, 0.55);
+  --ok-soft: rgba(91, 185, 140, 0.07);
+  --ok-border: rgba(91, 185, 140, 0.45);
+  --accent-border: rgba(108, 155, 255, 0.45);
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
 }
 
 html,

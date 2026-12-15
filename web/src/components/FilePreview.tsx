@@ -11,13 +11,15 @@ import {
 } from 'shiki';
 import type { FilePreviewResponse } from '../../../shared/types';
 import { formatBytes } from '../format';
+import type { Theme } from '../theme';
 
 export interface FilePreviewProps {
   root: string;
   path: string;
+  theme: Theme;
   loadFile(root: string, path: string): Promise<FilePreviewResponse>;
   rawUrl(root: string, path: string): string;
-  highlight?: (code: string, language?: string) => Promise<string>;
+  highlight?: (code: string, language: string | undefined, theme: Theme) => Promise<string>;
   onClose(): void;
 }
 
@@ -39,7 +41,7 @@ let highlighterPromise: Promise<Highlighter> | null = null;
 function getHighlighter(): Promise<Highlighter> {
   if (highlighterPromise === null) {
     highlighterPromise = createHighlighter({
-      themes: ['github-dark'],
+      themes: ['github-light', 'github-dark'],
       langs: [],
     }).catch((error: unknown) => {
       highlighterPromise = null;
@@ -49,14 +51,21 @@ function getHighlighter(): Promise<Highlighter> {
   return highlighterPromise;
 }
 
-async function defaultHighlight(code: string, language?: string): Promise<string> {
+async function defaultHighlight(
+  code: string,
+  language: string | undefined,
+  theme: Theme,
+): Promise<string> {
   if (language === undefined || language.length === 0) {
     throw new Error('缺少高亮语言');
   }
   const highlighter = await getHighlighter();
   const lang = language as BundledLanguage;
   await highlighter.loadLanguage(lang);
-  return highlighter.codeToHtml(code, { lang, theme: 'github-dark' });
+  return highlighter.codeToHtml(code, {
+    lang,
+    theme: theme === 'dark' ? 'github-dark' : 'github-light',
+  });
 }
 
 function messageOf(error: unknown): string {
@@ -269,6 +278,7 @@ function toggleStyle(active: boolean): CSSProperties {
 export default function FilePreview({
   root,
   path,
+  theme,
   loadFile,
   rawUrl,
   highlight,
@@ -316,7 +326,7 @@ export default function FilePreview({
     }
     let active = true;
     const highlighter = highlightRef.current ?? defaultHighlight;
-    highlighter(data.content, data.language)
+    highlighter(data.content, data.language, theme)
       .then((html) => {
         if (active) {
           setHighlighted(html);
@@ -331,7 +341,7 @@ export default function FilePreview({
     return () => {
       active = false;
     };
-  }, [preview]);
+  }, [preview, theme]);
 
   const data = preview.status === 'loaded' ? preview.data : null;
   const isMarkdown = data !== null && data.kind === 'text' && isMarkdownText(data, path);

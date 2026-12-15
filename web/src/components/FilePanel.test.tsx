@@ -38,6 +38,7 @@ function setup(overrides: Partial<FilePanelProps> = {}) {
   const view = render(
     <FilePanel
       cwd={ROOT}
+      theme="light"
       loadTree={loadTree}
       loadFile={loadFile}
       rawUrl={rawUrl}

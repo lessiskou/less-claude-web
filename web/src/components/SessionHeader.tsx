@@ -324,7 +324,7 @@ export default function SessionHeader({
             flexBasis: '100%',
             fontSize: 12,
             color: 'var(--err)',
-            background: 'rgba(224, 108, 117, 0.10)',
+            background: 'var(--err-soft)',
             border: '1px solid var(--err)',
             borderRadius: 4,
             padding: '4px 8px',
@@ -349,7 +349,7 @@ export default function SessionHeader({
             alignItems: 'center',
             justifyContent: 'center',
             padding: 16,
-            background: 'rgba(4, 7, 12, 0.66)',
+            background: 'var(--overlay)',
           }}
         >
           <div
@@ -422,7 +422,7 @@ export default function SessionHeader({
                 disabled={!bypassAck}
                 style={{
                   ...buttonStyle,
-                  background: bypassAck ? 'rgba(224, 108, 117, 0.16)' : 'var(--raised)',
+                  background: bypassAck ? 'var(--err-soft-strong)' : 'var(--raised)',
                   borderColor: bypassAck ? 'var(--err)' : 'var(--line)',
                   color: bypassAck ? 'var(--err)' : 'var(--faint)',
                   cursor: bypassAck ? 'pointer' : 'default',
@@ -450,7 +450,7 @@ export default function SessionHeader({
             alignItems: 'center',
             justifyContent: 'center',
             padding: 16,
-            background: 'rgba(4, 7, 12, 0.66)',
+            background: 'var(--overlay)',
           }}
         >
           <div

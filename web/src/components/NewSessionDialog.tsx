@@ -202,7 +202,7 @@ export default function NewSessionDialog({
         alignItems: 'center',
         justifyContent: 'center',
         padding: 16,
-        background: 'rgba(4, 7, 12, 0.66)',
+        background: 'var(--overlay)',
       }}
     >
       <div
@@ -401,7 +401,7 @@ export default function NewSessionDialog({
                 role="alert"
                 style={{
                   border: '1px solid var(--err)',
-                  background: 'rgba(224, 108, 117, 0.10)',
+                  background: 'var(--err-soft)',
                   borderRadius: 4,
                   padding: '8px 10px',
                   display: 'flex',

@@ -21,6 +21,7 @@ import SessionHeader from './components/SessionHeader';
 import SessionStatsBar from './components/SessionStatsBar';
 import Sidebar from './components/Sidebar';
 import { usePermissionNotifications } from './components/useNotifications';
+import { applyTheme, loadTheme, saveTheme, type Theme } from './theme';
 
 const SCOPE_STORAGE_KEY = 'lcw.scope';
 
@@ -87,12 +88,23 @@ export default function App() {
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [filesCollapsed, setFilesCollapsed] = useState(false);
+  const [theme, setTheme] = useState<Theme>(() => loadTheme());
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [notificationPermission, setNotificationPermission] = useState<
     NotificationPermission | null
   >(() => (typeof Notification === 'undefined' ? null : Notification.permission));
   const wsRef = useRef<WsClient | null>(null);
   const statsSeqRef = useRef(0);
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  const handleToggleTheme = (): void => {
+    const next: Theme = theme === 'light' ? 'dark' : 'light';
+    saveTheme(next);
+    setTheme(next);
+  };
 
   const refreshStats = (sessionId: string): void => {
     const seq = statsSeqRef.current + 1;
@@ -390,12 +402,14 @@ export default function App() {
         waitingCount={waitingCount}
         notificationsEnabled={notificationsEnabled}
         notificationsDenied={notificationsDenied}
+        theme={theme}
         onSelect={handleSelect}
         onNewSession={openDialog}
         onRefreshSessions={handleRefreshSessions}
         onFilterChange={handleFilterChange}
         onScopeChange={handleScopeChange}
         onEnableNotifications={handleEnableNotifications}
+        onToggleTheme={handleToggleTheme}
       />
 
       {/* 中栏：会话头 + 消息流 + 输入区 */}
@@ -478,6 +492,7 @@ export default function App() {
         <FilePanel
           key={selectedSessionId ?? 'none'}
           cwd={selected?.cwd ?? null}
+          theme={theme}
           loadTree={(root, path, showHidden) => fileApi.fetchTree(root, path, showHidden)}
           loadFile={(root, path) => fileApi.fetchFile(root, path)}
           rawUrl={(root, path) => fileApi.rawFileUrl(root, path)}

@@ -43,7 +43,7 @@ const chipStyle: CSSProperties = {
   padding: '0 6px',
   borderRadius: 3,
   border: '1px solid var(--warn)',
-  background: 'rgba(224, 164, 88, 0.10)',
+  background: 'var(--warn-soft)',
   color: 'var(--warn)',
 };
 
@@ -111,14 +111,14 @@ const noteStyle: CSSProperties = {
   fontSize: 11.5,
   lineHeight: 1.5,
   color: 'var(--warn)',
-  borderLeft: '2px solid rgba(224, 164, 88, 0.55)',
+  borderLeft: '2px solid var(--warn-border)',
   paddingLeft: 8,
 };
 
 const blockedStyle: CSSProperties = {
   ...noteStyle,
   color: 'var(--err)',
-  borderLeftColor: 'rgba(224, 108, 117, 0.55)',
+  borderLeftColor: 'var(--err-border)',
 };
 
 const footerStyle: CSSProperties = {
@@ -167,7 +167,7 @@ const denyButtonStyle: CSSProperties = {
   ...buttonBase,
   background: 'transparent',
   color: 'var(--err)',
-  borderColor: 'rgba(224, 108, 117, 0.55)',
+  borderColor: 'var(--err-border)',
 };
 
 /** 详细信息按 ToolCallDetail 种类结构化展示；所有字符串均为文本节点。 */
@@ -196,8 +196,8 @@ function Detail({ detail }: { detail: ToolCallDetail }) {
               <pre
                 style={{
                   ...preStyle,
-                  borderColor: 'rgba(224, 108, 117, 0.45)',
-                  background: 'rgba(224, 108, 117, 0.07)',
+                  borderColor: 'var(--err-border)',
+                  background: 'var(--err-soft)',
                 }}
               >
                 {detail.oldText}
@@ -208,8 +208,8 @@ function Detail({ detail }: { detail: ToolCallDetail }) {
               <pre
                 style={{
                   ...preStyle,
-                  borderColor: 'rgba(91, 185, 140, 0.45)',
-                  background: 'rgba(91, 185, 140, 0.07)',
+                  borderColor: 'var(--ok-border)',
+                  background: 'var(--ok-soft)',
                 }}
               >
                 {detail.newText}

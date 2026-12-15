@@ -1,6 +1,7 @@
 import type { BootstrapPayload, ServerEvent } from '../shared/types';
 import { buildBootstrap as buildBootstrapSnapshot } from './bootstrap';
 import type { Config } from './config';
+import { FsService } from './fs-service';
 import { HistoryService } from './history-service';
 import { PermissionBroker } from './permissions';
 import { RuntimeManager } from './runtime/manager';
@@ -20,6 +21,7 @@ export interface AppContext {
   manager: RuntimeManager;
   catalog: SessionCatalog;
   history: HistoryService;
+  fs: FsService;
   hub: WsHub;
   buildBootstrap: (params: BootstrapParams) => Promise<BootstrapPayload>;
 }
@@ -28,6 +30,35 @@ export interface CreateContextOptions {
   config: Config;
   sdk?: SdkAdapter;
   now?: () => number;
+}
+
+/**
+ * Union of catalog and runtime cwds, deduped case-insensitively with catalog
+ * casing winning (same ruling as the bootstrap snapshot). Recomputed per
+ * request by FsService, so released/created runtimes are reflected.
+ */
+function mergeAllowedRoots(catalogRoots: string[], runtimeCwds: string[]): string[] {
+  const roots: string[] = [];
+  const seen = new Set<string>();
+  const addRoot = (root: string): void => {
+    if (root.length === 0) {
+      return;
+    }
+    const key = root.toLowerCase();
+    if (seen.has(key)) {
+      return;
+    }
+    seen.add(key);
+    roots.push(root);
+  };
+
+  for (const root of catalogRoots) {
+    addRoot(root);
+  }
+  for (const cwd of runtimeCwds) {
+    addRoot(cwd);
+  }
+  return roots;
 }
 
 export async function createContext(opts: CreateContextOptions): Promise<AppContext> {
@@ -51,6 +82,12 @@ export async function createContext(opts: CreateContextOptions): Promise<AppCont
     now: opts.now,
   });
   const history = new HistoryService({ sdk });
+  const fsService = new FsService({
+    // The catalog already folds runtime cwds in via its callback; the union
+    // is idempotent and matches the bootstrap allowed-root set.
+    allowedRoots: () => mergeAllowedRoots(catalog.allowedRoots(), manager.getActiveCwds()),
+    homeDir: opts.config.homeDir,
+  });
 
   // REST and WS share one bootstrap builder.
   const buildBootstrap = (params: BootstrapParams): Promise<BootstrapPayload> =>
@@ -67,6 +104,7 @@ export async function createContext(opts: CreateContextOptions): Promise<AppCont
     manager,
     catalog,
     history,
+    fs: fsService,
     hub,
     buildBootstrap,
   };

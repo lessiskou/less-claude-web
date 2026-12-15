@@ -3,6 +3,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { WebSocketServer, type RawData } from 'ws';
 import { WS_PATH, type ClientMessage, type ServerEvent } from '../shared/types';
 import type { AppContext } from './context';
+import { registerFsRoutes } from './routes/fs-routes';
 import { registerSessionRoutes } from './routes/session-routes';
 
 const BAD_REQUEST_MESSAGE = '请求格式无效。';
@@ -150,6 +151,7 @@ export function buildApp(context: AppContext, opts: BuildAppOptions = {}): Fasti
   const app = Fastify({ logger: opts.logger ?? context.config.dev });
 
   registerSessionRoutes(app, context);
+  registerFsRoutes(app, context);
   registerWsUpgrade(app, context);
   if (!context.config.dev) {
     registerStaticBuild(app, context);

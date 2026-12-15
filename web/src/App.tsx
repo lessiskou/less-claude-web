@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import type { SessionSummary } from '../../shared/types';
+import { HISTORY_PAGE_SIZE, type SessionSummary } from '../../shared/types';
 import { fetchBootstrap, fetchDirs, fetchMessages } from './api';
 import { useAppStore, type AppStoreState } from './store';
 import { WsClient } from './ws';
+import Composer from './components/Composer';
 import EmptyState from './components/EmptyState';
+import MessageList from './components/MessageList';
 import NewSessionDialog, { type CreateSessionInput } from './components/NewSessionDialog';
+import SessionHeader from './components/SessionHeader';
 import Sidebar from './components/Sidebar';
 
 const SCOPE_STORAGE_KEY = 'lcw.scope';
@@ -61,8 +64,14 @@ export default function App() {
   const filter = useAppStore((state) => state.filter);
   const showInternal = useAppStore((state) => state.showInternal);
   const showArchived = useAppStore((state) => state.showArchived);
+  const messages = useAppStore((state) => state.messages);
+  const streaming = useAppStore((state) => state.streaming);
+  const history = useAppStore((state) => state.history);
+  const externalConfirmed = useAppStore((state) => state.externalConfirmed);
+  const connection = useAppStore((state) => state.connection);
 
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
   const wsRef = useRef<WsClient | null>(null);
 
   useEffect(() => {
@@ -120,8 +129,70 @@ export default function App() {
     };
   }, []);
 
+  /** 与 WS open 处理同序：先订阅（拿到实时事件）再拉历史并合并，直播消息不被覆盖。 */
+  const loadSession = (sessionId: string): void => {
+    wsRef.current?.send({ type: 'subscribe', sessionId });
+    void (async () => {
+      try {
+        const page = await fetchMessages(sessionId);
+        useAppStore.getState().mergeHistory(sessionId, page);
+      } catch {
+        // 会话可能尚无历史（新建中或空会话）。
+      }
+    })();
+  };
+
   const handleSelect = (sessionId: string): void => {
     useAppStore.getState().selectSession(sessionId);
+    loadSession(sessionId);
+  };
+
+  const handleLoadEarlier = (): void => {
+    const state = useAppStore.getState();
+    const sessionId = state.selectedSessionId;
+    if (sessionId === null || loadingEarlier) {
+      return;
+    }
+    const entry = state.history[sessionId];
+    if (entry === undefined || !entry.hasMore) {
+      return;
+    }
+    const offset = Math.max(0, entry.offset - HISTORY_PAGE_SIZE);
+    setLoadingEarlier(true);
+    void (async () => {
+      try {
+        const page = await fetchMessages(sessionId, { limit: HISTORY_PAGE_SIZE, offset });
+        useAppStore.getState().prependHistory(sessionId, page);
+      } catch {
+        // 保留 hasMore，按钮可重试。
+      } finally {
+        setLoadingEarlier(false);
+      }
+    })();
+  };
+
+  const handleSend = (text: string, clientMessageId: string): void => {
+    const sessionId = useAppStore.getState().selectedSessionId;
+    if (sessionId === null) {
+      return;
+    }
+    wsRef.current?.send({ type: 'prompt', sessionId, text, clientMessageId });
+  };
+
+  const handleInterrupt = (): void => {
+    const sessionId = useAppStore.getState().selectedSessionId;
+    if (sessionId === null) {
+      return;
+    }
+    wsRef.current?.send({ type: 'interrupt', sessionId });
+  };
+
+  const handleExternalConfirm = (): void => {
+    const sessionId = useAppStore.getState().selectedSessionId;
+    if (sessionId === null) {
+      return;
+    }
+    useAppStore.getState().confirmExternal(sessionId);
   };
 
   const handleFilterChange = (patch: Partial<AppStoreState['filter']>): void => {
@@ -186,6 +257,7 @@ export default function App() {
     state.applySessions([summary, ...state.sessions], nextProjects);
     state.selectSession(input.sessionId);
     wsRef.current?.send({ type: 'create_session', ...input });
+    loadSession(input.sessionId);
     setDialogOpen(false);
   };
 
@@ -218,80 +290,61 @@ export default function App() {
 
       {/* 中栏：会话头 + 消息流 + 输入区 */}
       <main className="pane">
-        <header className="pane-head">
-          <span
-            className={
-              selected === undefined
-                ? 'status-dot is-idle'
-                : selected.status === 'running'
-                  ? 'status-dot is-running'
-                  : selected.status === 'waiting_permission'
-                    ? 'status-dot is-waiting'
-                    : selected.status === 'error'
-                      ? 'status-dot is-error'
-                      : selected.status === 'external'
-                        ? 'status-dot'
-                        : 'status-dot is-idle'
-            }
-            style={
-              selected?.status === 'external'
-                ? { background: 'transparent', border: '1.5px solid var(--muted)' }
-                : undefined
-            }
+        {selected !== undefined ? (
+          <SessionHeader
+            session={selected}
+            onSetModel={(model) => {
+              wsRef.current?.send({ type: 'set_model', sessionId: selected.sessionId, model });
+            }}
+            onSetPermissionMode={(mode) => {
+              wsRef.current?.send({
+                type: 'set_permission_mode',
+                sessionId: selected.sessionId,
+                mode,
+              });
+            }}
+            onReleaseForHandoff={() => {
+              wsRef.current?.send({ type: 'release_session', sessionId: selected.sessionId });
+            }}
           />
-          <span className="font-medium">
-            {selected === undefined ? '未选择会话' : selected.title}
-          </span>
-          {selected?.cwd !== undefined && (
-            <span className="mono truncate text-[12px]" style={{ color: 'var(--faint)' }}>
-              {selected.cwd}
-            </span>
-          )}
-          {selected === undefined && (
+        ) : (
+          <header className="pane-head">
+            <span className="status-dot is-idle" />
+            <span className="font-medium">未选择会话</span>
             <span className="mono text-[12px]" style={{ color: 'var(--faint)' }}>
               路径 · 模型 · 权限模式
             </span>
-          )}
-        </header>
+          </header>
+        )}
 
         {selectedSessionId === null ? (
           <EmptyState sessions={sessions} onSelect={handleSelect} onNewSession={openDialog} />
         ) : (
-          <div
-            className="pane-body flex flex-col items-center justify-center gap-2 text-center"
-            style={{ color: 'var(--muted)' }}
-          >
-            <p>会话已选择。</p>
-            <p className="text-[13px]" style={{ color: 'var(--faint)' }}>
-              消息流（用户 / 助手 / 工具卡 / 权限卡）将在这里显示。
-            </p>
-          </div>
+          <>
+            <MessageList
+              sessionId={selectedSessionId}
+              items={messages[selectedSessionId] ?? []}
+              streaming={streaming[selectedSessionId] ?? null}
+              loadingEarlier={loadingEarlier}
+              hasMore={history[selectedSessionId]?.hasMore ?? false}
+              onLoadEarlier={handleLoadEarlier}
+            />
+            {/* Task 14 插入点：权限请求 / 问题卡片（PendingRequests）。 */}
+          </>
         )}
 
-        <footer className="pane-foot flex items-end gap-2">
-          <textarea
-            rows={2}
-            placeholder="输入消息，Enter 发送，Shift+Enter 换行"
-            aria-label="消息输入框"
-            className="w-full resize-none rounded px-2 py-1 text-[13px]"
-            style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--line)' }}
+        <footer className="pane-foot">
+          <Composer
+            session={selected ?? null}
+            disabled={connection !== 'open'}
+            queuedCount={selected?.queuedCount ?? 0}
+            externalConfirmed={
+              selected !== undefined && externalConfirmed[selected.sessionId] === true
+            }
+            onSend={handleSend}
+            onInterrupt={handleInterrupt}
+            onExternalConfirm={handleExternalConfirm}
           />
-          <button
-            type="button"
-            disabled
-            className="rounded px-3 py-1 text-[13px]"
-            style={{ background: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--line-strong)' }}
-          >
-            发送
-          </button>
-          <button
-            type="button"
-            disabled
-            className="rounded px-3 py-1 text-[13px]"
-            style={{ background: 'transparent', color: 'var(--muted)', border: '1px solid var(--line)' }}
-          >
-            打断
-          </button>
         </footer>
       </main>
 

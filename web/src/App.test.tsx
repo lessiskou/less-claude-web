@@ -90,6 +90,7 @@ function bootstrapPayload(): BootstrapPayload {
     allowedRoots: [],
     defaultModel: null,
     defaultPermissionMode: 'default',
+    claudeCodeVersion: '2.1.347',
     pendingPermissions: [],
     pendingQuestions: [],
   };
@@ -153,6 +154,7 @@ beforeEach(() => {
     messages: {},
     history: {},
     stats: {},
+    claudeCodeVersion: null,
   });
 });
 
@@ -357,5 +359,14 @@ describe('主题切换', () => {
     expect(document.documentElement.dataset.theme).toBe('dark');
     expect(localStorage.getItem('lcw.theme')).toBe('dark');
     expect(screen.getByRole('button', { name: '切换到浅色主题' })).toBeTruthy();
+  });
+});
+
+describe('Claude Code 版本显示', () => {
+  it('bootstrap 后侧栏显示服务端返回的 CLI 版本', async () => {
+    render(<App />);
+    openSocket();
+
+    expect(await screen.findByText('Claude Code 2.1.347')).toBeTruthy();
   });
 });

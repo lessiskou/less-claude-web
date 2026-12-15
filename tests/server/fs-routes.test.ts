@@ -65,7 +65,7 @@ async function createHarness(): Promise<Harness> {
   sdk.sessions = [
     { sessionId: SESSION_ID, summary: 'fs routes', cwd: root, lastModified: 10 },
   ] as SeedSession[];
-  const context = await createContext({ config, sdk });
+  const context = await createContext({ config, sdk, cliVersion: async () => null });
   await context.catalog.refresh();
   const app = buildApp(context, { logger: false });
   apps.push(app);

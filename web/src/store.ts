@@ -28,6 +28,7 @@ export interface AppStoreState {
   filter: { query: string; kind: 'all' | 'running' | 'waiting' };
   showInternal: boolean;
   showArchived: boolean;
+  claudeCodeVersion: string | null;
   messages: Record<string, ChatItem[]>;
   history: Record<string, HistoryEntry>;
   stats: Record<string, SessionStats>;
@@ -141,6 +142,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   filter: { query: '', kind: 'all' },
   showInternal: false,
   showArchived: false,
+  claudeCodeVersion: null,
   messages: {},
   history: {},
   stats: {},
@@ -158,6 +160,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({
       sessions: payload.sessions,
       projects: payload.projects,
+      claudeCodeVersion: payload.claudeCodeVersion,
       pendingPermissions: Object.fromEntries(
         payload.pendingPermissions.map((request) => [request.requestId, request]),
       ),

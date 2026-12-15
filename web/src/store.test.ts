@@ -81,6 +81,7 @@ function bootstrapPayload(): BootstrapPayload {
     allowedRoots: ['C:/repo'],
     defaultModel: 'sonnet',
     defaultPermissionMode: 'default',
+    claudeCodeVersion: '2.1.347',
     pendingPermissions: [permission('r1', 's1')],
     pendingQuestions: [question('q1', 's1')],
   };
@@ -111,6 +112,7 @@ beforeEach(() => {
     pendingPermissions: {},
     pendingQuestions: {},
     externalConfirmed: {},
+    claudeCodeVersion: null,
   });
 });
 
@@ -124,6 +126,7 @@ describe('applyEvent: bootstrap', () => {
     expect(s.projects).toHaveLength(1);
     expect(Object.keys(s.pendingPermissions)).toEqual(['r1']);
     expect(Object.keys(s.pendingQuestions)).toEqual(['q1']);
+    expect(s.claudeCodeVersion).toBe('2.1.347');
     expect(s.connection).toBe('open');
   });
 });

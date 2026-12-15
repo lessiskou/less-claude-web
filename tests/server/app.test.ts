@@ -58,14 +58,14 @@ interface Harness {
   sdk: FakeSdkAdapter;
 }
 
-async function createHarness(): Promise<Harness> {
+async function createHarness(cliVersion: () => Promise<string | null> = async () => null): Promise<Harness> {
   const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'lcw-app-'));
   tempDirs.push(homeDir);
   // dev:true keeps buildApp away from the static web/dist plugin; the
   // temporary homeDir keeps the real state file out of these tests.
   const config = loadConfig({}, { dev: true, homeDir });
   const sdk = seedSdk();
-  const context = await createContext({ config, sdk });
+  const context = await createContext({ config, sdk, cliVersion });
   await context.state.addWebSession(KNOWN_SESSION_ID);
   await context.catalog.refresh();
   const app = buildApp(context, { logger: false });
@@ -103,6 +103,7 @@ it('serves the bootstrap payload and rejects invalid scope or archive flags', as
   expect(payload.allowedRoots).toEqual([KNOWN_CWD]);
   expect(payload.defaultModel).toBeNull();
   expect(payload.defaultPermissionMode).toBe('default');
+  expect(payload.claudeCodeVersion).toBeNull();
   expect(payload.pendingPermissions).toEqual([]);
   expect(payload.pendingQuestions).toEqual([]);
 
@@ -119,6 +120,18 @@ it('serves the bootstrap payload and rejects invalid scope or archive flags', as
   });
   expect(badArchived.statusCode).toBe(400);
   expect(badArchived.json()).toEqual({ error: 'bad_request' });
+});
+
+it('serves the injected Claude Code CLI version in /api/bootstrap', async () => {
+  const { app } = await createHarness(async () => '2.1.347');
+
+  const res = await app.inject({
+    method: 'GET',
+    url: '/api/bootstrap?scope=default&includeArchived=0',
+  });
+
+  expect(res.statusCode).toBe(200);
+  expect((res.json() as BootstrapPayload).claudeCodeVersion).toBe('2.1.347');
 });
 
 it('serves session history and maps missing or malformed requests', async () => {

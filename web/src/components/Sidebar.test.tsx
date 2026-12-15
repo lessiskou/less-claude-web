@@ -78,6 +78,7 @@ function makeProps() {
     waitingCount: 1,
     notificationsEnabled: false,
     theme: 'light' as const,
+    claudeCodeVersion: '2.1.347' as string | null,
     onSelect: vi.fn(),
     onNewSession: vi.fn(),
     onRefreshSessions: vi.fn(),
@@ -299,6 +300,15 @@ describe('Sidebar', () => {
 
     rerender(<Sidebar {...props} theme="dark" />);
     expect(screen.getByRole('button', { name: '切换到浅色主题' })).toBeTruthy();
+  });
+
+  it('底部显示 Claude Code 版本，未知时显示占位文案', () => {
+    const props = makeProps();
+    const { rerender } = render(<Sidebar {...props} />);
+    expect(screen.getByText('Claude Code 2.1.347')).toBeTruthy();
+
+    rerender(<Sidebar {...props} claudeCodeVersion={null} />);
+    expect(screen.getByText('Claude Code 版本未知')).toBeTruthy();
   });
 
   it('搜索无结果时显示「没有匹配的会话」', async () => {

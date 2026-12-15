@@ -68,6 +68,7 @@ export type PermissionOutcome = 'allow' | 'deny' | 'allow_session' | 'cancelled'
 export interface BootstrapPayload {
   sessions: SessionSummary[]; projects: ProjectGroup[]; allowedRoots: string[];
   defaultModel: string | null; defaultPermissionMode: PermissionMode;
+  claudeCodeVersion: string | null;
   pendingPermissions: PermissionRequest[]; pendingQuestions: QuestionRequest[];
 }
 

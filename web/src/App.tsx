@@ -77,6 +77,7 @@ export default function App() {
   const filter = useAppStore((state) => state.filter);
   const showInternal = useAppStore((state) => state.showInternal);
   const showArchived = useAppStore((state) => state.showArchived);
+  const claudeCodeVersion = useAppStore((state) => state.claudeCodeVersion);
   const messages = useAppStore((state) => state.messages);
   const streaming = useAppStore((state) => state.streaming);
   const history = useAppStore((state) => state.history);
@@ -403,6 +404,7 @@ export default function App() {
         notificationsEnabled={notificationsEnabled}
         notificationsDenied={notificationsDenied}
         theme={theme}
+        claudeCodeVersion={claudeCodeVersion}
         onSelect={handleSelect}
         onNewSession={openDialog}
         onRefreshSessions={handleRefreshSessions}

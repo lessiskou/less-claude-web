@@ -7,6 +7,7 @@ export interface BootstrapDeps {
   catalog: SessionCatalog;
   manager: RuntimeManager;
   permissions: PermissionBroker;
+  getCliVersion: () => Promise<string | null>;
 }
 
 function mergeAllowedRoots(catalogRoots: string[], runtimeCwds: string[]): string[] {
@@ -38,12 +39,19 @@ export async function buildBootstrap(
   deps: BootstrapDeps,
   params: { scope: 'default' | 'all'; includeArchived: boolean },
 ): Promise<BootstrapPayload> {
+  let claudeCodeVersion: string | null = null;
+  try {
+    claudeCodeVersion = await deps.getCliVersion();
+  } catch {
+    claudeCodeVersion = null;
+  }
   return {
     sessions: deps.catalog.getSessions(params),
     projects: deps.catalog.getProjects(params),
     allowedRoots: mergeAllowedRoots(deps.catalog.allowedRoots(), deps.manager.getActiveCwds()),
     defaultModel: null,
     defaultPermissionMode: 'default',
+    claudeCodeVersion,
     pendingPermissions: deps.permissions.getPendingPermissions(),
     pendingQuestions: deps.permissions.getPendingQuestions(),
   };

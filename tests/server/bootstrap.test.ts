@@ -66,7 +66,12 @@ interface Harness {
   broker: PermissionBroker;
   sdk: FakeSdkAdapter;
   state: StateStore;
-  deps: { catalog: SessionCatalog; manager: RuntimeManager; permissions: PermissionBroker };
+  deps: {
+    catalog: SessionCatalog;
+    manager: RuntimeManager;
+    permissions: PermissionBroker;
+    getCliVersion: () => Promise<string | null>;
+  };
 }
 
 async function createHarness(opts: { catalogSeesRuntimes?: boolean } = {}): Promise<Harness> {
@@ -82,7 +87,19 @@ async function createHarness(opts: { catalogSeesRuntimes?: boolean } = {}): Prom
     opts.catalogSeesRuntimes === false ? () => [] : () => manager.listRuntimeSessions();
   const catalog = new SessionCatalog({ sdk, state, runtimeSessions });
   await catalog.refresh();
-  return { catalog, manager, broker, sdk, state, deps: { catalog, manager, permissions: broker } };
+  return {
+    catalog,
+    manager,
+    broker,
+    sdk,
+    state,
+    deps: {
+      catalog,
+      manager,
+      permissions: broker,
+      getCliVersion: async () => '2.1.347',
+    },
+  };
 }
 
 describe('buildBootstrap', () => {
@@ -112,6 +129,7 @@ describe('buildBootstrap', () => {
     );
     expect(defaults.defaultModel).toBeNull();
     expect(defaults.defaultPermissionMode).toBe('default');
+    expect(defaults.claudeCodeVersion).toBe('2.1.347');
     expect(defaults.pendingPermissions.map((request) => request.requestId)).toEqual(['req-1']);
     expect(defaults.pendingQuestions.map((request) => request.requestId)).toEqual(['q-1']);
 
@@ -158,9 +176,28 @@ describe('buildBootstrap', () => {
     });
     await wiredCatalog.refresh();
     const wired = await buildBootstrap(
-      { catalog: wiredCatalog, manager: h.manager, permissions: h.broker },
+      {
+        catalog: wiredCatalog,
+        manager: h.manager,
+        permissions: h.broker,
+        getCliVersion: async () => '2.1.347',
+      },
       { scope: 'default', includeArchived: false },
     );
     expect(wired.allowedRoots).toEqual(payload.allowedRoots);
+  });
+
+  it('reports null claudeCodeVersion when the detector fails', async () => {
+    const h = await createHarness();
+    const payload = await buildBootstrap(
+      {
+        ...h.deps,
+        getCliVersion: async () => {
+          throw new Error('probe failed');
+        },
+      },
+      { scope: 'default', includeArchived: false },
+    );
+    expect(payload.claudeCodeVersion).toBeNull();
   });
 });

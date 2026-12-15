@@ -22,6 +22,7 @@ export interface SidebarProps {
   /** Notification.permission === 'denied'；默认 false（可选，旧调用无需改）。 */
   notificationsDenied?: boolean;
   theme: Theme;
+  claudeCodeVersion: string | null;
   onSelect(sessionId: string): void;
   onNewSession(): void;
   onRefreshSessions(): void;
@@ -168,6 +169,7 @@ export default function Sidebar(props: SidebarProps) {
     notificationsEnabled,
     notificationsDenied = false,
     theme,
+    claudeCodeVersion,
     onSelect,
     onNewSession,
     onRefreshSessions,
@@ -458,6 +460,17 @@ export default function Sidebar(props: SidebarProps) {
         className="flex items-center gap-2"
         style={{ padding: '8px 12px', borderTop: '1px solid var(--line)' }}
       >
+        <span
+          className="min-w-0 flex-1 truncate text-[11.5px]"
+          style={{ color: 'var(--faint)' }}
+          title={
+            claudeCodeVersion !== null ? `Claude Code ${claudeCodeVersion}` : 'Claude Code 版本未知'
+          }
+        >
+          {claudeCodeVersion !== null
+            ? `Claude Code ${claudeCodeVersion}`
+            : 'Claude Code 版本未知'}
+        </span>
         <button
           type="button"
           aria-label={theme === 'light' ? '切换到深色主题' : '切换到浅色主题'}

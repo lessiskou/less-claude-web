@@ -1,5 +1,6 @@
 import type { BootstrapPayload, ServerEvent } from '../shared/types';
 import { buildBootstrap as buildBootstrapSnapshot } from './bootstrap';
+import { detectClaudeCodeVersion } from './cli-version';
 import type { Config } from './config';
 import { FsService } from './fs-service';
 import { HistoryService } from './history-service';
@@ -29,6 +30,7 @@ export interface AppContext {
 export interface CreateContextOptions {
   config: Config;
   sdk?: SdkAdapter;
+  cliVersion?: () => Promise<string | null>;
   now?: () => number;
 }
 
@@ -90,8 +92,9 @@ export async function createContext(opts: CreateContextOptions): Promise<AppCont
   });
 
   // REST and WS share one bootstrap builder.
+  const getCliVersion = opts.cliVersion ?? detectClaudeCodeVersion;
   const buildBootstrap = (params: BootstrapParams): Promise<BootstrapPayload> =>
-    buildBootstrapSnapshot({ catalog, manager, permissions }, params);
+    buildBootstrapSnapshot({ catalog, manager, permissions, getCliVersion }, params);
 
   const hub = new WsHub({ catalog, manager, permissions, buildBootstrap });
   forward = (event) => hub.broadcast(event);

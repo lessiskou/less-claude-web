@@ -144,7 +144,11 @@ async function createHubHarness(): Promise<HubHarness> {
     catalog,
     manager,
     permissions: broker,
-    buildBootstrap: (params) => buildBootstrap({ catalog, manager, permissions: broker }, params),
+    buildBootstrap: (params) =>
+      buildBootstrap(
+        { catalog, manager, permissions: broker, getCliVersion: async () => null },
+        params,
+      ),
   });
   emitter.hub = hub;
   return { hub, sdk, state, catalog, manager, broker };

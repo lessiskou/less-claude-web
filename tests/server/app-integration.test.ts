@@ -102,7 +102,7 @@ async function createHarness(options: HarnessOptions = {}): Promise<IntegrationH
   const config = loadConfig({}, { dev: true, homeDir });
   const sdk = new IntegrationSdk();
   sdk.sessions = options.seed !== undefined ? options.seed(workspace) : [];
-  const context = await createContext({ config, sdk });
+  const context = await createContext({ config, sdk, cliVersion: async () => null });
   await context.catalog.refresh();
   const app = buildApp(context, { logger: false });
   apps.push(app);

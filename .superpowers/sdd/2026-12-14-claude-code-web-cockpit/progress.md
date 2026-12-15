@@ -139,6 +139,15 @@ Preflight verdict: no unresolved task/global conflict remains after the rulings 
 - Task 10: Ruling: controller took over the dead implementer's work after a security scan (clean: no eval/network/child_process/env-secret reads in the four new files; app/context diffs are wiring-only) — the harness requires acting on unreviewed subagent work to be pre-checked. Cost if wrong: a malicious leftover would ship unreviewed; mitigated by the independent task review that follows.
 - Task 10: controller ran Step 7 gate: lint 0, typecheck 0, full suite 15 files/148 tests (was 13/120). Reproduced brief Step 2 RED (source files held aside → module-not-found, 2 files failed, log `task-10-red.log`) and Steps 4/6 GREEN (28/28, log `task-10-green.log`); original implementer RED never captured.
 - Task 10: committed by controller as `81a3a41` (`feat: 只读文件浏览服务与接口`, exact brief message + trailer); report `task-10-report.md` is controller-authored with provenance stated. Review package `review-289cb57..81a3a41.diff`; reviewer `aa2f1e1cc46ba3dbb` (sonnet) dispatched — note: subagent quota (volcengine 429) resets 14:01:52 +0800; a fast failure here means wait-and-retry the dispatch after reset. Waiting.
+- Task 10: reviewer `aa2f1e1cc46ba3dbb` (sonnet) returned Spec ✅ / Approved; no Critical/Important; all 7 required cases + 4 Review Focus vectors verified at file:line.
+- Task 10: minor (deferred): mapAccessError maps every non-ENOENT/ENOTDIR errno (EACCES/EPERM/EIO) to 403, making the route's 500 branch unreachable for fs failures; map only EACCES to 403 and let others bubble.
+- Task 10: minor (deferred): `mergeAllowedRoots` duplicated byte-for-byte in context.ts and bootstrap.ts; extract one shared helper so rulings can't drift.
+- Task 10: minor (deferred): listDirs skips symlink/junction dirs on Windows (picker can't browse junctioned roots); listTree shows them as symlink — inconsistent.
+- Task 10: minor (deferred, note-only): TOCTOU between realpath check and open — inherent to the brief's mandated algorithm; attacker already needs write access inside an allowed root.
+- Task 10: minor (deferred): heavy-dir hiding only exercises node_modules (dist/build/coverage untested); multi-byte UTF-8 cut at the 1 MB truncation boundary untested.
+- Task 10: minor (deferred): report arithmetic nit — actual counts 21+7 (total 28 correct), report said 20+8.
+- Task 10 ⚠️ resolution: controller-attested gate/RED/GREEN logs were run by the controller and committed (`task-10-*.log`); reviewer counted 28 `it(` blocks consistent with the total.
+- Task 10: complete (commits 289cb57..81a3a41, review clean).
 
 ## Resume state (user request, 2026-12-15)
 
